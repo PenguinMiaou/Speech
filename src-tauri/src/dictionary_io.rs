@@ -17,6 +17,8 @@ const CSV_HEADER: [&str; 6] = [
     "corrected_phrase",
     "enabled",
 ];
+/// The column of a correction replaced as soon as it is heard, which older files lack.
+const CSV_DIRECT: &str = "direct";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -37,6 +39,9 @@ pub enum ParsedDictionaryRow {
         pattern: String,
         replacement: String,
         enabled: bool,
+        /// Replaced as soon as it is heard, not given to polish as a hint.
+        #[serde(default)]
+        direct: bool,
     },
 }
 
@@ -151,7 +156,9 @@ fn parse_csv(text: &str) -> Result<ParsedDictionaryImport, DictionaryImportError
     } else {
         first
     };
-    if header.len() != CSV_HEADER.len()
+    let with_direct =
+        header.len() == CSV_HEADER.len() + 1 && header.get(6).map(str::trim) == Some(CSV_DIRECT);
+    if (header.len() != CSV_HEADER.len() && !with_direct)
         || !header
             .iter()
             .zip(CSV_HEADER)
@@ -159,6 +166,7 @@ fn parse_csv(text: &str) -> Result<ParsedDictionaryImport, DictionaryImportError
     {
         return Err(DictionaryImportError::InvalidStructure);
     }
+    let columns = header.len();
 
     let mut parsed = empty_parsed_import();
     for (record_index, record) in records.enumerate() {
@@ -171,7 +179,7 @@ fn parse_csv(text: &str) -> Result<ParsedDictionaryImport, DictionaryImportError
                 continue;
             }
         };
-        if record.len() != CSV_HEADER.len() {
+        if record.len() != columns {
             push_row_error(&mut parsed, row_number, "invalid_column_count");
             continue;
         }
@@ -191,7 +199,16 @@ fn parse_csv(text: &str) -> Result<ParsedDictionaryImport, DictionaryImportError
                 if !fields[1].trim().is_empty() || !fields[2].trim().is_empty() {
                     Err("invalid_correction_columns")
                 } else {
-                    validate_correction_row(&fields[3], &fields[4], parse_enabled(&fields[5]))
+                    let direct = match fields.get(6).map(|value| value.trim()) {
+                        None | Some("") => Ok(false),
+                        Some(value) => parse_enabled(value),
+                    };
+                    validate_correction_row(
+                        &fields[3],
+                        &fields[4],
+                        parse_enabled(&fields[5]),
+                        direct,
+                    )
                 }
             }
             _ => Err("unknown_row_type"),
@@ -286,10 +303,14 @@ fn parse_json(text: &str) -> Result<ParsedDictionaryImport, DictionaryImportErro
                 .get("enabled")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(true);
+            let direct = entry
+                .get("direct")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
             push_validated_row(
                 &mut parsed,
                 row_number,
-                validate_correction_row(pattern, replacement, Ok(enabled)),
+                validate_correction_row(pattern, replacement, Ok(enabled), Ok(direct)),
             );
         }
     }
@@ -353,11 +374,13 @@ fn validate_correction_row(
     pattern: &str,
     replacement: &str,
     enabled: Result<bool, &'static str>,
+    direct: Result<bool, &'static str>,
 ) -> Result<ParsedDictionaryRow, &'static str> {
     Ok(ParsedDictionaryRow::Correction {
         pattern: clean_required_text(pattern, 120, "correction_pattern")?,
         replacement: clean_required_text(replacement, 120, "correction_replacement")?,
         enabled: enabled?,
+        direct: direct?,
     })
 }
 
@@ -540,6 +563,7 @@ pub async fn commit_dictionary_import(
                         pattern,
                         replacement,
                         enabled,
+                        direct,
                     } => {
                         if !correction_identities
                             .insert(normalized_correction_identity(pattern, replacement))
@@ -548,9 +572,9 @@ pub async fn commit_dictionary_import(
                             continue;
                         }
                         transaction.execute(
-                            "INSERT INTO correction_rules (pattern, replacement, enabled)
-                             VALUES (?1, ?2, ?3)",
-                            rusqlite::params![pattern, replacement, if *enabled { 1 } else { 0 }],
+                            "INSERT INTO correction_rules (pattern, replacement, enabled, direct)
+                             VALUES (?1, ?2, ?3, ?4)",
+                            rusqlite::params![pattern, replacement, *enabled, *direct],
                         )?;
                     }
                 }
@@ -586,6 +610,7 @@ pub fn export_dictionary_json(
                 "pattern": rule.pattern,
                 "replacement": rule.replacement,
                 "enabled": rule.enabled,
+                "direct": rule.direct,
             })
         })
         .collect::<Vec<_>>();
@@ -609,7 +634,7 @@ pub fn export_dictionary_csv(
         .write_record([CSV_MARKER, "1"])
         .map_err(|_| DictionaryImportError::InvalidStructure)?;
     writer
-        .write_record(CSV_HEADER)
+        .write_record(CSV_HEADER.iter().copied().chain([CSV_DIRECT]))
         .map_err(|_| DictionaryImportError::InvalidStructure)?;
     for entry in dictionary {
         writer
@@ -624,6 +649,7 @@ pub fn export_dictionary_csv(
                 String::new(),
                 String::new(),
                 "true".to_string(),
+                String::new(),
             ])
             .map_err(|_| DictionaryImportError::InvalidStructure)?;
     }
@@ -636,6 +662,7 @@ pub fn export_dictionary_csv(
                 safe_csv_cell(&rule.pattern),
                 safe_csv_cell(&rule.replacement),
                 rule.enabled.to_string(),
+                rule.direct.to_string(),
             ])
             .map_err(|_| DictionaryImportError::InvalidStructure)?;
     }
@@ -696,6 +723,7 @@ mod tests {
                 pattern: "open, type less".to_string(),
                 replacement: "OpenTypeless".to_string(),
                 enabled: true,
+                direct: false,
             }
         );
     }
@@ -771,6 +799,7 @@ mod tests {
             pattern: "-danger".to_string(),
             replacement: "@danger".to_string(),
             enabled: true,
+            direct: false,
         }];
 
         let exported = export_dictionary_csv(&dictionary, &corrections).unwrap();
@@ -797,6 +826,37 @@ dictionary,'=literal,,,,true\n";
     }
 
     #[test]
+    fn a_rule_replaced_as_heard_stays_so_through_an_export() {
+        let rules = [CorrectionRule {
+            id: 1,
+            pattern: "cloud".to_string(),
+            replacement: "Claude".to_string(),
+            enabled: true,
+            direct: true,
+        }];
+        let json = export_dictionary_json(&[], &rules).unwrap();
+        let csv = export_dictionary_csv(&[], &rules).unwrap();
+        for (text, format) in [(json, ImportFormat::Json), (csv, ImportFormat::Csv)] {
+            let parsed = parse_dictionary_import(text.as_bytes(), format).unwrap();
+            assert!(
+                matches!(
+                    parsed.rows[0],
+                    ParsedDictionaryRow::Correction { direct: true, .. }
+                ),
+                "{format:?}"
+            );
+        }
+        // A file from before has no such column and gives a hint.
+        let older = b"type,word,pronunciation,wrong_phrase,corrected_phrase,enabled\n\
+correction,,,cloud,Claude,true\n";
+        let parsed = parse_dictionary_import(older, ImportFormat::Csv).unwrap();
+        assert!(matches!(
+            parsed.rows[0],
+            ParsedDictionaryRow::Correction { direct: false, .. }
+        ));
+    }
+
+    #[test]
     fn json_export_contains_only_dictionary_subset() {
         let exported = export_dictionary_json(
             &[DictionaryEntry {
@@ -810,6 +870,7 @@ dictionary,'=literal,,,,true\n";
                 pattern: "open type less".to_string(),
                 replacement: "OpenTypeless".to_string(),
                 enabled: true,
+                direct: false,
             }],
         )
         .unwrap();
@@ -846,6 +907,7 @@ dictionary,'=literal,,,,true\n";
                     pattern: " OPEN TYPE LESS ".to_string(),
                     replacement: "opentypeless".to_string(),
                     enabled: true,
+                    direct: false,
                 },
             ],
             skipped_invalid: 0,

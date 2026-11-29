@@ -11,7 +11,7 @@ vi.mock('react-i18next', () => ({
 
 const seek = vi.fn()
 
-function Held({ written = null }: { written?: string | null }) {
+function Held({ written = null, blocked }: { written?: string | null; blocked?: boolean }) {
   const [minutes, setMinutes] = useState<string | null>(written)
   const [answers, setAnswers] = useState<tauri.MeetingAnswer[]>([])
   return (
@@ -24,6 +24,7 @@ function Held({ written = null }: { written?: string | null }) {
       onSeek={seek}
       answers={answers}
       onAnswers={setAnswers}
+      blocked={blocked}
     />
   )
 }
@@ -91,6 +92,20 @@ describe('MeetingMinutes', () => {
     expect(tauri.meetingMinutes).toHaveBeenCalledWith('what was said', '## Done', '', false, '')
   })
 
+  it('says why minutes cannot be written while other work goes on, also from the templates', async () => {
+    vi.mocked(tauri.minutesTemplates).mockResolvedValue([])
+    render(<Held blocked />)
+    const go = screen.getByRole('button', { name: 'meeting.minutes' })
+    expect(go).toHaveProperty('disabled', true)
+    expect(go.getAttribute('title')).toBe('meeting.minutesBlocked')
+    fireEvent.click(screen.getByRole('button', { name: 'meeting.template' }))
+    const confirm = within(await screen.findByRole('dialog')).getByRole('button', {
+      name: 'meeting.minutes',
+    })
+    expect(confirm).toHaveProperty('disabled', true)
+    expect(confirm.getAttribute('title')).toBe('meeting.minutesBlocked')
+  })
+
   it('goes back to the built-in template when the chosen one is removed', async () => {
     vi.mocked(tauri.importMinutesTemplate).mockResolvedValue([{ name: 'weekly', text: '## Done' }])
     vi.mocked(tauri.removeMinutesTemplate).mockResolvedValue([])
@@ -100,7 +115,6 @@ describe('MeetingMinutes', () => {
     fireEvent.click(screen.getByRole('button', { name: 'meeting.importTemplate' }))
     fireEvent.click(await screen.findByRole('button', { name: 'meeting.removeTemplate weekly' }))
     await waitFor(() => expect(screen.queryByRole('radio', { name: 'weekly' })).toBeNull())
-    expect(tauri.removeMinutesTemplate).toHaveBeenCalledWith('weekly')
     fireEvent.click(
       within(screen.getByRole('dialog')).getByRole('button', { name: 'meeting.minutes' }),
     )

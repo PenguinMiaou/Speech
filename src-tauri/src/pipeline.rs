@@ -431,6 +431,80 @@ fn streaming_insert_strategy_for_config(
     Some(strategy)
 }
 
+/// Whether the pipeline goes into a state where the capsule must be seen.
+pub(crate) fn starts_recording(state: PipelineState) -> bool {
+    matches!(
+        state,
+        PipelineState::Preparing | PipelineState::Recording | PipelineState::AskRecording
+    )
+}
+
+/// Makes sure the capsule is on screen and above other windows when a recording starts. Its
+/// page shows it on each change of state, but after the screen was locked the system may
+/// have left the page asleep, or the window behind others, until the app was restarted.
+pub(crate) fn bring_capsule_back<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let Some(window) = app.get_webview_window("capsule") else {
+        return;
+    };
+    let _ = window.set_always_on_top(true);
+    if !window.is_visible().unwrap_or(true) {
+        // The window takes no focus: showing it leaves the app being written into in front.
+        let _ = window.show();
+        crate::applog::note(
+            "capsule",
+            "shown again by the app at the start of a recording",
+        );
+    }
+}
+
+/// The profile of the terminals the app knows.
+const TERMINAL_PROFILE: &str = "code.terminal";
+
+/// The settings to write into a terminal with: never as the text streams in, and text of
+/// several lines pasted whole (see [`terminal_strategy`]). None when the target is no terminal.
+fn config_for_terminal(config: &storage::AppConfig, terminal: bool) -> Option<storage::AppConfig> {
+    terminal.then(|| storage::AppConfig {
+        writing_to_terminal: true,
+        streaming_insert_enabled: false,
+        ..config.clone()
+    })
+}
+
+/// The keys to paste with: terminals on Linux take Ctrl+V as a key of their own.
+fn terminal_paste_shortcut(
+    shortcut: output::clipboard::PasteShortcut,
+    writing_to_terminal: bool,
+) -> output::clipboard::PasteShortcut {
+    if cfg!(target_os = "linux")
+        && writing_to_terminal
+        && shortcut == output::clipboard::PasteShortcut::CtrlV
+    {
+        output::clipboard::PasteShortcut::CtrlShiftV
+    } else {
+        shortcut
+    }
+}
+
+/// How to put `text` into the target: in a terminal, text of several lines typed key by key
+/// would run each line as a command as its line break is typed, so it is pasted whole.
+fn terminal_strategy(
+    strategy: output::InsertionStrategy,
+    writing_to_terminal: bool,
+    text: &str,
+) -> output::InsertionStrategy {
+    let typed = matches!(
+        strategy,
+        output::InsertionStrategy::Auto
+            | output::InsertionStrategy::Keyboard
+            | output::InsertionStrategy::WindowsSendInput
+    );
+    if writing_to_terminal && typed && text.contains('\n') {
+        output::InsertionStrategy::ClipboardPaste
+    } else {
+        strategy
+    }
+}
+
 fn streaming_insert_strategy_for_runtime(
     config: &storage::AppConfig,
     selected_text: Option<&str>,
@@ -1196,6 +1270,9 @@ impl PipelineHandle {
             );
         }
         let _ = self.app_handle.emit("pipeline:state", new_state);
+        if starts_recording(new_state) {
+            bring_capsule_back(&self.app_handle);
+        }
 
         // Update tray tooltip + menu to reflect pipeline state
         if let Some(tray_handle) = self.app_handle.try_state::<crate::TrayHandle>() {
@@ -1537,6 +1614,7 @@ impl PipelineHandle {
                 .then(|| config_data.stt_aliyun_qwen_region.clone()),
             vocabulary: engine_vocabulary,
             prompt: recent_context,
+            live_text: config_data.dictation_live_text,
         };
 
         let mut provider = match stt::create_provider(
@@ -2154,6 +2232,7 @@ impl PipelineHandle {
                 return Ok(());
             } // aborted or no speech detected
         };
+        let raw_text = self.with_direct_rules(&raw_text).await;
         let voice_intent =
             route_pipeline_voice_intent(voice_mode, &raw_text, selected_text.as_deref(), &config);
         let last_output = self
@@ -2421,6 +2500,17 @@ impl PipelineHandle {
 
     /// Polish raw text with LLM and output the result.
     /// Returns (final_text, llm_elapsed_duration).
+    /// The text with the user's corrections that are replaced as soon as they are heard, so
+    /// that what is said is understood, polished, typed and kept as the user corrected it.
+    async fn with_direct_rules(&self, text: &str) -> String {
+        let rules = self
+            .app_handle
+            .state::<storage::DictionaryStore>()
+            .direct_rules()
+            .await;
+        crate::direct_replace::apply(text, &rules)
+    }
+
     async fn polish_text(&self, input: PolishTextInput<'_>) -> PolishTextOutcome {
         let PolishTextInput {
             raw_text,
@@ -2435,6 +2525,8 @@ impl PipelineHandle {
             popup_fallback_enabled,
             addressed,
         } = input;
+        let for_terminal = config_for_terminal(config, app_ctx.profile.id == TERMINAL_PROFILE);
+        let config = for_terminal.as_ref().unwrap_or(config);
         let provider_plan =
             crate::voice_intent::plan_voice_provider_work(voice_mode, raw_text, &voice_intent);
         let Some(provider_text) = provider_plan.provider_input.as_deref() else {
@@ -3115,9 +3207,10 @@ impl PipelineHandle {
             })
             .collect::<Vec<_>>();
 
+        let utterance = self.with_direct_rules(utterance).await;
         let outcome = self
             .polish_text(PolishTextInput {
-                raw_text: utterance,
+                raw_text: &utterance,
                 voice_mode: crate::voice_intent::VoiceMode::Ask,
                 config,
                 app_ctx,
@@ -3296,8 +3389,11 @@ impl PipelineHandle {
         self.set_state(PipelineState::Outputting);
 
         let focus_started = std::time::Instant::now();
-        let configured_strategy =
-            output::InsertionStrategy::from_config_value(&config.insertion_strategy);
+        let configured_strategy = terminal_strategy(
+            output::InsertionStrategy::from_config_value(&config.insertion_strategy),
+            config.writing_to_terminal,
+            text,
+        );
         let target_warning = (strategy_uses_automated_input(configured_strategy)
             && !self.context_detector.target_still_matches_now(target_guard))
         .then(|| crate::error::UserError {
@@ -3344,8 +3440,9 @@ impl PipelineHandle {
 
         let clipboard_options = output::clipboard::ClipboardOutputOptions {
             restore_after_paste: config.restore_clipboard_after_paste,
-            paste_shortcut: output::clipboard::PasteShortcut::from_config_value(
-                &config.paste_shortcut,
+            paste_shortcut: terminal_paste_shortcut(
+                output::clipboard::PasteShortcut::from_config_value(&config.paste_shortcut),
+                config.writing_to_terminal,
             ),
             auto_paste: true,
         };
@@ -4317,6 +4414,44 @@ mod tests {
         assert_eq!(err.code, "stt_no_speech_detected");
         assert_eq!(no_speech_user_error(true).code, "audio_microphone_switched");
         assert_eq!(err.retry_count, 0);
+    }
+
+    #[test]
+    fn the_capsule_is_brought_back_only_as_a_recording_starts() {
+        assert!(starts_recording(PipelineState::Preparing));
+        assert!(starts_recording(PipelineState::Recording));
+        assert!(starts_recording(PipelineState::AskRecording));
+        assert!(!starts_recording(PipelineState::Polishing));
+        assert!(!starts_recording(PipelineState::Idle));
+    }
+
+    #[test]
+    fn a_terminal_gets_text_of_several_lines_pasted_whole() {
+        let config = storage::AppConfig {
+            insertion_strategy: "auto".to_string(),
+            streaming_insert_enabled: true,
+            ..storage::AppConfig::default()
+        };
+        let adjusted = config_for_terminal(&config, true).unwrap();
+        assert!(adjusted.writing_to_terminal);
+        assert!(!adjusted.streaming_insert_enabled);
+        assert!(config_for_terminal(&config, false).is_none());
+        use output::InsertionStrategy as S;
+        assert_eq!(
+            terminal_strategy(S::Auto, true, "one\ntwo"),
+            S::ClipboardPaste
+        );
+        assert_eq!(
+            terminal_strategy(S::WindowsSendInput, true, "a\nb"),
+            S::ClipboardPaste
+        );
+        // One line is typed as the settings say; elsewhere nothing changes.
+        assert_eq!(terminal_strategy(S::Auto, true, "one line"), S::Auto);
+        assert_eq!(terminal_strategy(S::Auto, false, "one\ntwo"), S::Auto);
+        assert_eq!(
+            terminal_strategy(S::ClipboardCopyOnly, true, "a\nb"),
+            S::ClipboardCopyOnly
+        );
     }
 
     #[test]

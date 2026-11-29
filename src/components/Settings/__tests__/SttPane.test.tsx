@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
 import { SttPane } from '../SttPane'
 import * as tauri from '../../../lib/tauri'
 
@@ -511,6 +511,24 @@ describe('SttPane', () => {
       ) as HTMLInputElement
       expect(input.value).toBe('sk-test123')
       expect(input.type).toBe('password')
+    })
+
+    it('drops the result of a test of a key changed before it came back', async () => {
+      let answer: (ms: number) => void = () => {}
+      vi.mocked(tauri.benchSttConnection).mockReturnValueOnce(
+        new Promise((resolve) => (answer = resolve)),
+      )
+      mockAppStore.config.stt_api_key = 'sk-test'
+      const { container } = render(<SttPane />)
+      fireEvent.click(screen.getAllByRole('button', { name: /test/i })[0])
+      await waitFor(() => expect(tauri.benchSttConnection).toHaveBeenCalled())
+      const input = container.querySelector(
+        'input[placeholder="Enter API Key"]',
+      ) as HTMLInputElement
+      fireEvent.change(input, { target: { value: 'sk-other' } })
+      await act(async () => answer(80))
+      expect(mockAppStore.setSttTestStatus).not.toHaveBeenCalledWith('success')
+      expect(mockAppStore.setSttLatencyMs).not.toHaveBeenCalledWith(80)
     })
 
     it('stores API key in credential vault and resets test state when API key changes', async () => {

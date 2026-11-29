@@ -24,6 +24,10 @@ interface Props {
   onSeek?: (seconds: number) => void
 }
 
+/** The overviews being made, by meeting. Kept outside the panel, so that one shown again
+ * while its overview is made waits for that answer instead of asking again. */
+const making = new Map<string, Promise<unknown>>()
+
 function clock(seconds: number): string {
   const two = (value: number) => String(value).padStart(2, '0')
   const rest = `${two(Math.floor(seconds / 60) % 60)}:${two(seconds % 60)}`
@@ -45,7 +49,7 @@ export function MeetingOverviewPanel({
   onSeek,
 }: Props) {
   const { t } = useTranslation()
-  const [working, setWorking] = useState(false)
+  const [working, setWorking] = useState(() => meetingId !== null && making.has(meetingId))
   const [error, setError] = useState<string | null>(null)
   /** The meeting an overview was last asked for on its own, so that one that failed is not
    * asked for again until the user says so. */
@@ -54,18 +58,11 @@ export function MeetingOverviewPanel({
   const latest = useRef({ meetingId, transcript })
   latest.current = { meetingId, transcript }
 
-  const make = () => {
-    if (working || busy || !transcript.trim()) return
-    const forMeeting = meetingId
-    const forText = transcript
+  /** Shows the overview being made for `forMeeting` until it comes, or why it did not. */
+  const follow = (request: Promise<unknown>, forMeeting: string | null) => {
     setWorking(true)
     setError(null)
-    Promise.resolve(meetingOverview(forText, label, names, minutesLanguage()))
-      .then((made) => {
-        const now = latest.current
-        if (!made || now.meetingId !== forMeeting || now.transcript !== forText) return
-        onOverview({ ...made, chars: forText.length })
-      })
+    request
       .catch((reason) => {
         if (latest.current.meetingId !== forMeeting) return
         setError(
@@ -77,8 +74,34 @@ export function MeetingOverviewPanel({
       .finally(() => setWorking(false))
   }
 
+  const make = () => {
+    if (working || busy || !transcript.trim()) return
+    const forMeeting = meetingId
+    const forText = transcript
+    asked.current = meetingId ?? ''
+    const request = Promise.resolve(meetingOverview(forText, label, names, minutesLanguage())).then(
+      (made) => {
+        const now = latest.current
+        if (!made || now.meetingId !== forMeeting || now.transcript !== forText) return
+        onOverview({ ...made, chars: forText.length })
+      },
+    )
+    if (forMeeting !== null) {
+      making.set(forMeeting, request)
+      void request.catch(() => {}).finally(() => making.delete(forMeeting))
+    }
+    follow(request, forMeeting)
+  }
+
   useEffect(() => {
     const key = meetingId ?? ''
+    const going = meetingId !== null ? making.get(meetingId) : undefined
+    if (going && asked.current !== key) {
+      // Asked for before the panel was shown again: its answer is waited for.
+      asked.current = key
+      follow(going, meetingId)
+      return
+    }
     if (!active || overview || busy || working || asked.current === key) return
     asked.current = key
     make()
@@ -161,6 +184,7 @@ export function MeetingOverviewPanel({
                   type="button"
                   onClick={() => onSeek(chapter.at_s)}
                   aria-label={t('meeting.playFrom', { time: clock(chapter.at_s) })}
+                  title={t('meeting.playFrom', { time: clock(chapter.at_s) })}
                   className="h-fit cursor-pointer border-none bg-transparent p-0 text-[12px] tabular-nums text-accent hover:underline"
                 >
                   {clock(chapter.at_s)}

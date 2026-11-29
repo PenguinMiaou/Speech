@@ -46,12 +46,18 @@ function selectedIn(field: Field | null): string {
   return window.getSelection()?.toString() ?? ''
 }
 
-async function writeClipboard(text: string) {
+/** Puts `text` on the clipboard; resolves whether it got there. */
+async function writeClipboard(text: string): Promise<boolean> {
   try {
     const { writeText } = await import('@tauri-apps/plugin-clipboard-manager')
     await writeText(text)
+    return true
   } catch {
-    await navigator.clipboard?.writeText(text).catch(() => {})
+    if (!navigator.clipboard) return false
+    return navigator.clipboard.writeText(text).then(
+      () => true,
+      () => false,
+    )
   }
 }
 
@@ -82,10 +88,25 @@ function editItems(target: EventTarget | null, t: (key: string) => string): Menu
     {
       label: t('contextMenu.cut'),
       disabled: !chosen,
+      // Deleted only once it is on the clipboard, so that nothing cut is lost, and only what
+      // was copied: the words chosen then, where they still are.
       onSelect: () => {
-        void writeClipboard(chosen)
-        field.focus()
-        document.execCommand('delete')
+        const box =
+          field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement ? field : null
+        const start = box?.selectionStart ?? null
+        const end = box?.selectionEnd ?? null
+        void writeClipboard(chosen).then((kept) => {
+          if (!kept) return
+          if (box) {
+            if (start === null || end === null || box.value.slice(start, end) !== chosen) return
+            box.focus()
+            box.setSelectionRange(start, end)
+          } else {
+            if (selectedIn(field) !== chosen) return
+            field.focus()
+          }
+          document.execCommand('delete')
+        })
       },
     },
     {

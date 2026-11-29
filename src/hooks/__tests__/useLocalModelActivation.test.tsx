@@ -35,7 +35,7 @@ describe('useLocalModelActivation', () => {
       emit = handler
       return () => {}
     })
-    useAppStore.setState({ savedConfig: null })
+    useAppStore.setState({ savedConfig: null, localModelAsked: null, localModelProgress: {} })
     useAppStore.getState().updateConfig({ stt_provider: 'groq-whisper', stt_local_model: MODEL })
   })
 
@@ -93,5 +93,46 @@ describe('useLocalModelActivation', () => {
     act(() => emit(event('ready')))
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('localStt.errorSave'))
     expect(useAppStore.getState().config.stt_provider).toBe('groq-whisper')
+  })
+
+  it('switches only to the model asked for last, not to one asked for before it', async () => {
+    await listening()
+    const other = 'qwen3-asr-0.6b-q8'
+    useAppStore.getState().askLocalModel(MODEL)
+    useAppStore.getState().askLocalModel(other)
+    act(() => emit(event('ready')))
+    await act(async () => {})
+    expect(tauri.updateConfig).not.toHaveBeenCalled()
+    act(() => emit({ ...event('ready'), model_id: other }))
+    await waitFor(() => expect(tauri.updateConfig).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(tauri.updateConfig).mock.calls[0][0].stt_local_model).toBe(other)
+  })
+
+  it('does not switch to a model asked for earlier that is ready after the one asked for last', async () => {
+    await listening()
+    const other = 'qwen3-asr-0.6b-q8'
+    useAppStore.getState().askLocalModel(MODEL)
+    useAppStore.getState().askLocalModel(other)
+    act(() => emit({ ...event('ready'), model_id: other }))
+    await waitFor(() => expect(tauri.updateConfig).toHaveBeenCalledTimes(1))
+    act(() => emit(event('ready')))
+    await act(async () => {})
+    expect(tauri.updateConfig).toHaveBeenCalledTimes(1)
+    expect(useAppStore.getState().config.stt_local_model).toBe(other)
+  })
+
+  it('leaves another service chosen while the model downloaded', async () => {
+    await listening()
+    useAppStore.getState().askLocalModel(MODEL)
+    useAppStore.getState().updateConfig({ stt_provider: 'deepgram' })
+    act(() => emit(event('ready')))
+    await act(async () => {})
+    expect(tauri.updateConfig).not.toHaveBeenCalled()
+  })
+
+  it('remembers how the install of each model went', async () => {
+    await listening()
+    act(() => emit(event('failed')))
+    expect(useAppStore.getState().localModelProgress[MODEL].phase).toBe('failed')
   })
 })

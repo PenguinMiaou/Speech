@@ -35,6 +35,7 @@ export function MeetingLanguages({ chosen, onChange }: Props) {
           type="button"
           onClick={() => onChange(chosen.filter((each) => each !== code))}
           aria-label={t('meeting.removeLanguage', { name: name(code) })}
+          title={t('meeting.removeLanguage', { name: name(code) })}
           className={`${capsule} cursor-pointer hover:border-text-tertiary`}
         >
           {name(code)}

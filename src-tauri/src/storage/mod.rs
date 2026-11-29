@@ -370,6 +370,12 @@ pub struct AppConfig {
     pub paste_shortcut: String,
     pub windows_sendinput_newline_mode: String,
     pub streaming_insert_enabled: bool,
+    /// Whether the words said show in the capsule while a dictation is recorded.
+    pub dictation_live_text: bool,
+    /// Set for one dictation into a terminal, never kept: text of several lines is then
+    /// pasted whole.
+    #[serde(skip)]
+    pub writing_to_terminal: bool,
     pub selected_text_enabled: bool,
     pub theme: String,
     pub auto_start: bool,
@@ -457,6 +463,8 @@ impl Default for AppConfig {
             paste_shortcut: "ctrlV".to_string(),
             windows_sendinput_newline_mode: "enter".to_string(),
             streaming_insert_enabled: false,
+            dictation_live_text: true,
+            writing_to_terminal: false,
             selected_text_enabled: false,
             theme: "system".to_string(),
             auto_start: true,
@@ -525,10 +533,33 @@ impl AppConfig {
     }
 
     pub fn new_install_default() -> Self {
-        Self {
+        #[cfg(target_os = "windows")]
+        let alt_gr = windows_layout::uses_alt_gr();
+        #[cfg(not(target_os = "windows"))]
+        let alt_gr = false;
+        Self::new_install_default_for(alt_gr)
+    }
+
+    /// The settings of a new install on a keyboard with AltGr or without. Where Right Alt is
+    /// AltGr, it types characters such as @, € or ą, so it is left alone.
+    pub fn new_install_default_for(alt_gr: bool) -> Self {
+        let mut config = Self {
             capsule_auto_hide: true,
             ..Self::default()
+        };
+        if cfg!(target_os = "windows") && alt_gr {
+            config.use_ctrl_hotkeys();
         }
+        config
+    }
+
+    /// The Ctrl hotkeys, for a keyboard that needs its Right Alt.
+    fn use_ctrl_hotkeys(&mut self) {
+        let mode = self.hotkeys.dictation_mode.clone();
+        self.hotkeys = HotkeyConfig::from_legacy("Ctrl+/", "Ctrl+.", &mode);
+        self.hotkeys.translate = ShortcutBinding::from_hotkey("Ctrl+Shift+/");
+        self.hotkeys.translate_bindings = self.hotkeys.translate.clone().into_iter().collect();
+        self.sync_legacy_hotkey_fields_from_typed();
     }
 
     fn migrate_legacy_platform_hotkeys(&mut self) {
@@ -540,11 +571,6 @@ impl AppConfig {
         if self.hotkey == "Option+/" && self.hotkey_mode == "hold" {
             self.hotkey = "Fn".to_string();
             self.hotkey_mode = "toggle".to_string();
-        }
-        #[cfg(target_os = "windows")]
-        if self.hotkey == "RightAlt" && self.hotkey_mode == "toggle" {
-            self.hotkey = "Ctrl+/".to_string();
-            self.hotkey_mode = "hold".to_string();
         }
         #[cfg(target_os = "macos")]
         if self.ask_hotkey == "Alt+Shift+/"
@@ -565,19 +591,8 @@ impl AppConfig {
             || self.ask_hotkey == "Control+."
             || self.ask_hotkey == "RightAlt+Space"
         {
-            self.ask_hotkey = default_ask_hotkey().to_string();
-        }
-        #[cfg(target_os = "windows")]
-        if self
-            .hotkeys
-            .translate
-            .as_ref()
-            .and_then(ShortcutBinding::to_hotkey_string)
-            .as_deref()
-            == Some("RightAlt+LeftShift")
-        {
-            self.hotkeys.translate = None;
-            self.hotkeys.translate_bindings.clear();
+            // Settings this old were made with the Ctrl keys, kept as they were.
+            self.ask_hotkey = "Ctrl+.".to_string();
         }
     }
 
@@ -768,9 +783,50 @@ fn default_dictation_hotkey() -> &'static str {
     {
         "Fn"
     }
-    #[cfg(not(target_os = "macos"))]
+    // Right Alt is free on Windows and is held from the system by the app's own hook.
+    #[cfg(target_os = "windows")]
+    {
+        "RightAlt"
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         "Ctrl+/"
+    }
+}
+
+/// Whether the keyboard layout in use types characters with AltGr, which is Right Alt.
+#[cfg(any(target_os = "windows", test))]
+mod windows_layout {
+    /// Characters that a layout with AltGr types with it.
+    #[cfg(target_os = "windows")]
+    const ALT_GR_CHARACTERS: [char; 14] = [
+        '@', '\\', '|', '[', ']', '{', '}', '~', '€', 'ą', 'ę', 'ł', 'ś', 'ż',
+    ];
+
+    #[cfg(target_os = "windows")]
+    pub fn uses_alt_gr() -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, VkKeyScanExW};
+        let layout = unsafe { GetKeyboardLayout(0) };
+        let found = needs_alt_gr(
+            ALT_GR_CHARACTERS
+                .iter()
+                .map(|c| unsafe { VkKeyScanExW(*c as u16, layout) }),
+        );
+        if found {
+            crate::applog::note(
+                "hotkey",
+                "the keyboard has AltGr: Ctrl hotkeys are the default",
+            );
+        }
+        found
+    }
+
+    /// Whether a key scan, as VkKeyScanEx gives it, is typed with Ctrl and Alt and no Shift,
+    /// as with AltGr. A layout without AltGr may still list a character under all three.
+    pub fn needs_alt_gr(scans: impl IntoIterator<Item = i16>) -> bool {
+        scans
+            .into_iter()
+            .any(|scan| scan != -1 && (scan >> 8) & 0x07 == 0x06)
     }
 }
 
@@ -779,7 +835,12 @@ fn default_dictation_hotkey_mode() -> &'static str {
     {
         "toggle"
     }
-    #[cfg(not(target_os = "macos"))]
+    // Right Alt is free on Windows and is held from the system by the app's own hook.
+    #[cfg(target_os = "windows")]
+    {
+        "toggle"
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         "hold"
     }
@@ -790,7 +851,12 @@ fn default_ask_hotkey() -> &'static str {
     {
         "Fn+Space"
     }
-    #[cfg(not(target_os = "macos"))]
+    // Right Alt is free on Windows and is held from the system by the app's own hook.
+    #[cfg(target_os = "windows")]
+    {
+        "RightAlt+Space"
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         "Ctrl+."
     }
@@ -801,7 +867,12 @@ fn default_translate_hotkey() -> Option<&'static str> {
     {
         Some("Fn+LeftShift")
     }
-    #[cfg(not(target_os = "macos"))]
+    // Right Alt is free on Windows and is held from the system by the app's own hook.
+    #[cfg(target_os = "windows")]
+    {
+        Some("RightAlt+LeftShift")
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         Some("Ctrl+Shift+/")
     }
@@ -1671,10 +1742,15 @@ impl HistoryStore {
 
         if let Some(rules) = correction_rules {
             transaction.execute("DELETE FROM correction_rules", [])?;
-            for (pattern, replacement, enabled) in rules {
+            for (pattern, replacement, enabled, direct) in rules {
                 transaction.execute(
-                    "INSERT INTO correction_rules (pattern, replacement, enabled) VALUES (?1, ?2, ?3)",
-                    rusqlite::params![pattern, replacement, if enabled { 1 } else { 0 }],
+                    "INSERT INTO correction_rules (pattern, replacement, enabled, direct) VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![
+                        pattern,
+                        replacement,
+                        if enabled { 1 } else { 0 },
+                        if direct { 1 } else { 0 }
+                    ],
                 )?;
             }
         }
@@ -1709,7 +1785,7 @@ fn prepare_backup_dictionary(
 
 fn prepare_backup_correction_rules(
     entries: Vec<CorrectionRule>,
-) -> Result<Vec<(String, String, bool)>> {
+) -> Result<Vec<(String, String, bool, bool)>> {
     if entries.len() > MAX_BACKUP_CORRECTION_RULES {
         anyhow::bail!("backup_corrections_too_large");
     }
@@ -1720,7 +1796,7 @@ fn prepare_backup_correction_rules(
         let replacement =
             validate_dictionary_text(&entry.replacement, 120, "correction_replacement")?;
         if seen.insert(normalized_correction_identity(&pattern, &replacement)) {
-            prepared.push((pattern, replacement, entry.enabled));
+            prepared.push((pattern, replacement, entry.enabled, entry.direct));
         }
     }
     Ok(prepared)
@@ -1904,6 +1980,10 @@ pub struct CorrectionRule {
     pub pattern: String,
     pub replacement: String,
     pub enabled: bool,
+    /// Replaced as soon as the words are recognized, wherever they stand, rather than given
+    /// to polish to apply by sense.
+    #[serde(default)]
+    pub direct: bool,
 }
 
 pub struct DictionaryStore {
@@ -1965,6 +2045,14 @@ impl DictionaryStore {
             .exists([])?;
         if !has_learned_from {
             conn.execute_batch("ALTER TABLE dictionary ADD COLUMN learned_from TEXT;")?;
+        }
+        let has_direct = conn
+            .prepare("SELECT 1 FROM pragma_table_info('correction_rules') WHERE name = 'direct'")?
+            .exists([])?;
+        if !has_direct {
+            conn.execute_batch(
+                "ALTER TABLE correction_rules ADD COLUMN direct INTEGER NOT NULL DEFAULT 0;",
+            )?;
         }
         Ok(Self {
             conn: Mutex::new(conn),
@@ -2054,7 +2142,7 @@ impl DictionaryStore {
 
     pub async fn words(&self) -> Vec<String> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = match conn.prepare("SELECT word FROM dictionary") {
+        let mut stmt = match conn.prepare("SELECT word FROM dictionary ORDER BY id") {
             Ok(s) => s,
             Err(_) => return Vec::new(),
         };
@@ -2177,7 +2265,7 @@ impl DictionaryStore {
     pub async fn correction_rules(&self) -> Result<Vec<CorrectionRule>> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
-            "SELECT id, pattern, replacement, enabled FROM correction_rules ORDER BY id ASC",
+            "SELECT id, pattern, replacement, enabled, direct FROM correction_rules ORDER BY id ASC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(CorrectionRule {
@@ -2185,6 +2273,7 @@ impl DictionaryStore {
                 pattern: row.get(1)?,
                 replacement: row.get(2)?,
                 enabled: row.get::<_, i64>(3)? != 0,
+                direct: row.get::<_, i64>(4)? != 0,
             })
         })?;
         let mut entries = Vec::new();
@@ -2269,6 +2358,7 @@ impl DictionaryStore {
                 pattern: row.get(1)?,
                 replacement: row.get(2)?,
                 enabled: true,
+                direct: false,
             })
         }) else {
             return rules;
@@ -2284,7 +2374,7 @@ impl DictionaryStore {
     pub async fn enabled_correction_rules(&self) -> Vec<CorrectionRule> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = match conn.prepare(
-            "SELECT id, pattern, replacement, enabled FROM correction_rules WHERE enabled = 1 ORDER BY id ASC LIMIT 100",
+            "SELECT id, pattern, replacement, enabled FROM correction_rules WHERE enabled = 1 AND direct = 0 ORDER BY id ASC LIMIT 100",
         ) {
             Ok(s) => s,
             Err(_) => return Vec::new(),
@@ -2295,12 +2385,37 @@ impl DictionaryStore {
                 pattern: row.get(1)?,
                 replacement: row.get(2)?,
                 enabled: row.get::<_, i64>(3)? != 0,
+                direct: false,
             })
         }) {
             Ok(r) => r,
             Err(_) => return Vec::new(),
         };
         rows.filter_map(|r| r.ok()).collect()
+    }
+
+    /// The rules switched on to be replaced as soon as the words are recognized.
+    pub async fn direct_rules(&self) -> Vec<(String, String)> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT pattern, replacement FROM correction_rules
+             WHERE enabled = 1 AND direct = 1 ORDER BY id ASC LIMIT 3000",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))) else {
+            return Vec::new();
+        };
+        rows.filter_map(|row| row.ok()).collect()
+    }
+
+    pub async fn set_correction_direct(&self, id: i64, direct: bool) -> Result<()> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "UPDATE correction_rules SET direct = ?2 WHERE id = ?1",
+            rusqlite::params![id, if direct { 1 } else { 0 }],
+        )?;
+        Ok(())
     }
 
     pub(crate) fn with_transaction<T>(
@@ -3433,30 +3548,33 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn app_config_new_install_keeps_ctrl_slash_on_windows() {
-        let config = AppConfig::new_install_default();
-        assert_eq!(config.hotkey, "Ctrl+/");
-        assert_eq!(config.hotkeys.dictation.primary, "/");
-        assert_eq!(config.hotkeys.dictation.modifiers, vec!["Ctrl".to_string()]);
-        assert_eq!(config.hotkey_mode, "hold");
-        assert_eq!(config.hotkeys.dictation_mode, "hold");
-        assert_eq!(config.ask_hotkey, "Ctrl+.");
-        assert_eq!(
-            config
-                .hotkeys
-                .ask
-                .as_ref()
-                .and_then(ShortcutBinding::to_hotkey_string),
-            Some("Ctrl+.".to_string())
-        );
+    fn app_config_new_install_uses_right_alt_on_windows() {
+        let config = AppConfig::new_install_default_for(false);
+        assert_eq!(config.hotkey, "RightAlt");
+        assert_eq!(config.hotkey_mode, "toggle");
+        assert_eq!(config.hotkeys.dictation_mode, "toggle");
+        assert_eq!(config.ask_hotkey, "RightAlt+Space");
         assert_eq!(
             config
                 .hotkeys
                 .translate
                 .as_ref()
                 .and_then(ShortcutBinding::to_hotkey_string),
-            Some("Ctrl+Shift+/".to_string())
+            Some("RightAlt+LeftShift".to_string())
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn app_config_keeps_right_alt_chosen_on_windows_from_old_settings() {
+        let value = serde_json::json!({
+            "hotkey": "RightAlt",
+            "ask_hotkey": "RightAlt+Space",
+            "hotkey_mode": "toggle"
+        });
+        let config = AppConfig::from_stored_value(value).unwrap();
+        assert_eq!(config.hotkey, "RightAlt");
+        assert_eq!(config.hotkey_mode, "toggle");
     }
 
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
@@ -3569,6 +3687,29 @@ mod tests {
 
             assert_eq!(config.ask_hotkey, "Fn+Space");
         }
+    }
+
+    #[test]
+    fn a_keyboard_with_alt_gr_gets_the_ctrl_hotkeys() {
+        // US: @ is Shift+2. German: @ is AltGr+Q, Ctrl and Alt in the high byte.
+        assert!(!windows_layout::needs_alt_gr([0x0132, -1, 0x0732]));
+        assert!(windows_layout::needs_alt_gr([0x0132, 0x0651]));
+        #[cfg(target_os = "windows")]
+        assert_eq!(AppConfig::new_install_default_for(true).hotkey, "Ctrl+/");
+        let mut config = AppConfig::default();
+        config.use_ctrl_hotkeys();
+        assert_eq!(config.hotkey, "Ctrl+/");
+        assert_eq!(config.ask_hotkey, "Ctrl+.");
+        assert_eq!(config.hotkey_mode, config.hotkeys.dictation_mode);
+        assert_eq!(
+            config
+                .hotkeys
+                .translate
+                .as_ref()
+                .and_then(ShortcutBinding::to_hotkey_string)
+                .as_deref(),
+            Some("Ctrl+Shift+/")
+        );
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -3761,6 +3902,7 @@ mod tests {
                     pattern: "open type less".to_string(),
                     replacement: "OpenTypeless".to_string(),
                     enabled: false,
+                    direct: false,
                 }]),
                 &policy,
                 "2026-07-13T00:00:00",

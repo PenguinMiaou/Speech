@@ -741,7 +741,6 @@ function LocalSceneCard({
           <div className="flex items-center gap-3 flex-wrap">
             <button
               onClick={onCopy}
-              aria-label={`Copy prompt for ${name}`}
               className="flex items-center gap-1 text-[12px] text-accent bg-transparent border-none cursor-pointer hover:opacity-80"
             >
               {copied ? <Check size={12} /> : <Copy size={12} />}

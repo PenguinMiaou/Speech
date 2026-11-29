@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -148,11 +148,34 @@ pub async fn update_check() -> Result<Status, String> {
     Ok(status)
 }
 
+/// Set while an update is being downloaded.
+static INSTALLING: AtomicBool = AtomicBool::new(false);
+
+/// The one download of an update going on, let go of when it ends however it ends.
+struct Installing;
+
+impl Installing {
+    fn begin() -> Option<Self> {
+        INSTALLING
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| Installing)
+    }
+}
+
+impl Drop for Installing {
+    fn drop(&mut self) {
+        INSTALLING.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Downloads the program files that changed, checks each against the release and puts them in
 /// place, reporting progress as [`PROGRESS_EVENT`]. Nothing is replaced unless every file
 /// arrived intact. The running app is untouched until [`update_restart`].
 #[tauri::command]
 pub async fn update_download(app: tauri::AppHandle) -> Result<(), String> {
+    // One download at a time: two would write the same staged files.
+    let _installing = Installing::begin().ok_or("busy")?;
     let client = client()?;
     let manifest = latest_manifest(&client).await?;
     let dir = program_dir()?;
@@ -276,6 +299,14 @@ pub fn token_usage_summary() -> crate::llm::usage::Summary {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_one_download_of_an_update_goes_on_at_a_time() {
+        let first = super::Installing::begin().expect("the first begins");
+        assert!(super::Installing::begin().is_none());
+        drop(first);
+        assert!(super::Installing::begin().is_some());
+    }
+
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};
 

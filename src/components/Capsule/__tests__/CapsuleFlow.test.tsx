@@ -87,6 +87,26 @@ describe('Capsule flow states', () => {
     expect(screen.getByText('capsule.preparing')).toBeInTheDocument()
   })
 
+  it('says done only once the text is all typed, however long that takes', () => {
+    vi.useFakeTimers()
+    useAppStore.setState({ pipelineState: 'outputting' })
+    render(<Capsule />)
+    expect(screen.queryByText('capsule.done')).toBeNull()
+    expect(screen.getByText('capsule.typing')).toBeTruthy()
+    act(() => {
+      vi.advanceTimersByTime(5000)
+    })
+    // Still typing: the capsule does not call it over by itself.
+    expect(useAppStore.getState().pipelineState).toBe('outputting')
+    act(() => useAppStore.setState({ pipelineState: 'idle' }))
+    expect(screen.getByText('capsule.done')).toBeTruthy()
+    act(() => {
+      vi.advanceTimersByTime(1500)
+    })
+    expect(screen.queryByText('capsule.done')).toBeNull()
+    vi.useRealTimers()
+  })
+
   it('renders preparing state', () => {
     useAppStore.setState({ pipelineState: 'preparing' })
 

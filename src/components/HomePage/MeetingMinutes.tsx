@@ -14,7 +14,17 @@ import {
   type MeetingAnswer,
   type MinutesTemplate,
 } from '../../lib/tauri'
-import { BUILT_IN, OWN, own, ownKind, TemplateGallery, templateText } from './TemplateGallery'
+import {
+  BUILT_IN,
+  OWN,
+  own,
+  ownKind,
+  lastTemplate,
+  rememberTemplate,
+  stillThere,
+  TemplateGallery,
+  templateText,
+} from './TemplateGallery'
 import { minutesFull, minutesLanguage } from '../../stores/meetingStore'
 import { CopyButton } from '../CopyButton'
 import { toast } from '../toast-service'
@@ -22,7 +32,8 @@ import { MinutesForm } from './MinutesForm'
 
 const KNOWN_ERRORS = ['llm_not_configured']
 /** The most questions and answers kept with a meeting. */
-const MOST_ANSWERS = 20
+/** How many answers a meeting keeps, the newest first. */
+export const MOST_ANSWERS = 20
 
 /** Turns a meeting's text into minutes after a template, the built-in one or one the
  * user imported. */
@@ -37,6 +48,7 @@ export function MeetingMinutes({
   onAnswers,
   onWrite,
   waiting = false,
+  writing = false,
   blocked = false,
 }: {
   transcript: string
@@ -57,13 +69,17 @@ export function MeetingMinutes({
   onWrite?: (template: string) => Promise<void>
   /** Whether the meeting is being tidied up: minutes asked for wait until it is done. */
   waiting?: boolean
+  /** Whether minutes of this meeting are being written, also when asked for before it
+   * was last opened. */
+  writing?: boolean
   /** Whether other work on meetings keeps the minutes from being written now. */
   blocked?: boolean
 }) {
   const { t } = useTranslation()
   const [templates, setTemplates] = useState<MinutesTemplate[]>([])
-  const [chosen, setChosen] = useState(BUILT_IN)
-  const [working, setWorking] = useState(false)
+  const [chosen, setChosen] = useState(lastTemplate)
+  const [asked, setWorking] = useState(false)
+  const working = asked || writing
   const [error, setError] = useState<string | null>(null)
   const [question, setQuestion] = useState('')
   /** The questions the user keeps to ask of any meeting. */
@@ -124,7 +140,10 @@ export function MeetingMinutes({
 
   useEffect(() => {
     void Promise.resolve(minutesTemplates())
-      .then((all) => setTemplates(all ?? []))
+      .then((all) => {
+        setTemplates(all ?? [])
+        setChosen((now) => stillThere(now, all ?? []))
+      })
       .catch(() => {})
   }, [])
 
@@ -218,6 +237,7 @@ export function MeetingMinutes({
           type="button"
           onClick={write}
           disabled={working || blocked}
+          title={blocked && !working ? t('meeting.minutesBlocked') : undefined}
           className="btn-record ml-auto"
         >
           {working
@@ -231,9 +251,17 @@ export function MeetingMinutes({
           templates={templates}
           onTemplates={setTemplates}
           chosen={chosen}
-          onChoose={setChosen}
+          onChoose={(name) => {
+            setChosen(name)
+            rememberTemplate(name)
+          }}
           onClose={() => setPicking(false)}
-          confirm={{ label: t('meeting.minutes'), onConfirm: write }}
+          confirm={{
+            label: t('meeting.minutes'),
+            onConfirm: write,
+            disabled: working || blocked,
+            title: blocked && !working ? t('meeting.minutesBlocked') : undefined,
+          }}
         />
       )}
       <form
@@ -265,7 +293,7 @@ export function MeetingMinutes({
             type="button"
             disabled={asking}
             onClick={() => ask(each)}
-            className="rounded-full border border-border px-2.5 py-1 text-text-secondary hover:bg-bg-secondary"
+            className="rounded-full border border-border px-2.5 py-1 text-text-secondary enabled:hover:bg-bg-secondary disabled:cursor-default disabled:opacity-50"
           >
             {each}
           </button>
@@ -279,7 +307,7 @@ export function MeetingMinutes({
               type="button"
               disabled={asking}
               onClick={() => ask(each)}
-              className="max-w-[260px] truncate rounded-l-full py-1 pl-2.5 pr-1 hover:bg-bg-secondary"
+              className="max-w-[260px] truncate rounded-l-full py-1 pl-2.5 pr-1 enabled:hover:bg-bg-secondary disabled:cursor-default disabled:opacity-50"
             >
               {each}
             </button>
@@ -370,7 +398,11 @@ export function MeetingMinutes({
             </CopyButton>
             <button
               type="button"
-              onClick={() => void saveTextFile(minutes, t('meeting.minutesFileName'))}
+              onClick={() =>
+                void Promise.resolve(saveTextFile(minutes, t('meeting.minutesFileName'))).catch(
+                  () => toast.error(t('meeting.error.export')),
+                )
+              }
               className="btn-quiet"
             >
               {t('meeting.save')}

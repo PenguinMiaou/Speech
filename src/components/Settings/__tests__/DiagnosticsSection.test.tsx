@@ -43,4 +43,17 @@ describe('DiagnosticsSection', () => {
     fireEvent.click(screen.getByText('settings.refreshDiagnostics'))
     await waitFor(() => expect(screen.getByText('settings.diagnosticsUnavailable')).toBeTruthy())
   })
+
+  it('keeps a report in a file the user picks', async () => {
+    vi.mocked(tauri.diagnosticReport).mockResolvedValue('the report')
+    vi.mocked(tauri.saveTextFile).mockResolvedValue(true)
+    render(<DiagnosticsSection />)
+    fireEvent.click(screen.getByText('settings.exportReport'))
+    await waitFor(() =>
+      expect(tauri.saveTextFile).toHaveBeenCalledWith(
+        'the report',
+        expect.stringMatching(/^speech-report-\d{4}-\d{2}-\d{2}\.txt$/),
+      ),
+    )
+  })
 })

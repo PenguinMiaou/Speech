@@ -1324,7 +1324,7 @@ mod tests {
 
     #[test]
     fn new_install_default_hotkeys_have_platform_registration_plan() {
-        let config = storage::AppConfig::new_install_default();
+        let config = storage::AppConfig::new_install_default_for(false);
         let plan = crate::hotkey::hotkey_registration_plan_from_config(&config.hotkeys).unwrap();
 
         #[cfg(target_os = "macos")]
@@ -1349,19 +1349,22 @@ mod tests {
 
         #[cfg(target_os = "windows")]
         {
-            assert!(plan
+            assert!(plan.native.iter().any(|entry| {
+                entry.role == HotkeyRole::Dictation
+                    && entry.trigger == crate::native_hotkey::NativeHotkeyTrigger::RightAlt
+            }));
+            assert!(plan.native.iter().any(|entry| {
+                entry.role == HotkeyRole::Ask
+                    && entry.trigger == crate::native_hotkey::NativeHotkeyTrigger::RightAltSpace
+            }));
+            assert!(plan.native.iter().any(|entry| {
+                entry.role == HotkeyRole::TranslateSelection
+                    && entry.trigger == crate::native_hotkey::NativeHotkeyTrigger::RightAltLeftShift
+            }));
+            assert!(!plan
                 .global
                 .iter()
                 .any(|entry| entry.role == HotkeyRole::Dictation));
-            assert!(plan
-                .global
-                .iter()
-                .any(|entry| entry.role == HotkeyRole::Ask));
-            assert!(plan
-                .global
-                .iter()
-                .any(|entry| entry.role == HotkeyRole::TranslateSelection));
-            assert!(plan.native.is_empty());
         }
 
         #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]

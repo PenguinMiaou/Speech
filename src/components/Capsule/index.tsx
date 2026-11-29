@@ -1,6 +1,6 @@
 import { useRef, useCallback, useEffect } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { useAppStore } from '../../stores/appStore'
+import { shownWords, useAppStore } from '../../stores/appStore'
 import { useRecording } from '../../hooks/useRecording'
 import { useCapsuleResize } from '../../hooks/useCapsuleResize'
 import { stopAskFlow } from '../../lib/tauri'
@@ -19,19 +19,28 @@ import { TranslateTargetMenu } from './TranslateTargetChip'
 
 const DRAG_THRESHOLD = 5
 
-function getCapsuleState(pipelineState: string, hasError: boolean, hasNotice: boolean) {
+function getCapsuleState(
+  pipelineState: string,
+  hasError: boolean,
+  hasNotice: boolean,
+  done = false,
+) {
   if (hasError) return 'error'
   if (hasNotice && pipelineState === 'idle') return 'notice'
+  if (done && pipelineState === 'idle') return 'done'
   return pipelineState
 }
 
-export function getCapsuleShellSize(capsuleState: string, translating: boolean) {
+export function getCapsuleShellSize(capsuleState: string, translating: boolean, live = false) {
+  // With the words said under its controls, as wide as the window is made for them.
+  if (capsuleState === 'recording' && live) return { width: 340, height: 60 }
   switch (capsuleState) {
     case 'idle':
       return { width: 36, height: 36 }
     case 'preparing':
       return { width: 180, height: 36 }
     case 'outputting':
+    case 'done':
       return { width: 144, height: 36 }
     case 'ask_recording':
     case 'ask_thinking':
@@ -68,8 +77,19 @@ export function Capsule() {
 
   const hasError = pipelineError !== null
   const hasNotice = useAppStore((s) => s.capsuleNotice !== null)
-  const capsuleState = getCapsuleState(pipelineState, hasError, hasNotice)
-  const capsuleShellSize = getCapsuleShellSize(capsuleState, activeVoiceMode === 'translate')
+  const capsuleDone = useAppStore((s) => s.capsuleDone)
+  const setCapsuleDone = useAppStore((s) => s.setCapsuleDone)
+  // Done is said once the text is all typed: when typing it out ends, not as it begins.
+  const before = useRef(pipelineState)
+  useEffect(() => {
+    const was = before.current
+    before.current = pipelineState
+    if (pipelineState === 'idle' && was === 'outputting' && !hasError) setCapsuleDone(true)
+    else if (pipelineState !== 'idle') setCapsuleDone(false)
+  }, [pipelineState, hasError, setCapsuleDone])
+  const capsuleState = getCapsuleState(pipelineState, hasError, hasNotice, capsuleDone)
+  const live = useAppStore((s) => shownWords(s) !== '')
+  const capsuleShellSize = getCapsuleShellSize(capsuleState, activeVoiceMode === 'translate', live)
 
   const handlePointerDown = useCallback((e: React.PointerEvent) => {
     if (e.button !== 0) return
@@ -147,7 +167,7 @@ export function Capsule() {
       <motion.div
         layout
         transition={{ layout: { duration: 0.2, ease: [0.2, 0, 0, 1] } }}
-        className={`absolute left-3 rounded-full pointer-events-auto shrink-0 ${
+        className={`absolute left-3 ${live && capsuleState === 'recording' ? 'rounded-[18px]' : 'rounded-full'} pointer-events-auto shrink-0 ${
           capsuleState === 'error'
             ? 'jelly-capsule-error'
             : capsuleState === 'idle'
@@ -173,7 +193,8 @@ export function Capsule() {
             {capsuleState === 'recording' && <CapsuleRecording />}
             {capsuleState === 'transcribing' && <CapsuleProcessing />}
             {capsuleState === 'polishing' && <CapsulePolishing />}
-            {capsuleState === 'outputting' && <CapsuleComplete />}
+            {capsuleState === 'outputting' && <CapsuleComplete typing />}
+            {capsuleState === 'done' && <CapsuleComplete />}
             {capsuleState === 'ask_recording' && <CapsuleAskRecording />}
             {capsuleState === 'ask_thinking' && <CapsuleAskThinking />}
             {capsuleState === 'error' && <CapsuleError />}

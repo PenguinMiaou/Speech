@@ -48,6 +48,7 @@ export function OnboardingLayout({
           onClick={handleClose}
           className="p-1.5 rounded-md hover:bg-bg-tertiary transition-colors bg-transparent border-none cursor-pointer text-text-tertiary hover:text-text-primary"
           aria-label={t('onboarding.layout.close')}
+          title={t('onboarding.layout.close')}
         >
           <X size={14} />
         </button>

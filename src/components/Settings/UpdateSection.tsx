@@ -1,15 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { useAppStore } from '../../stores/appStore'
 import { formatBytes } from '../../lib/format-bytes'
-import {
-  onUpdateProgress,
-  updateCheck,
-  updateDownload,
-  updateRestart,
-  type UpdateProgress,
-} from '../../lib/tauri'
+import { onUpdateProgress, updateCheck, updateDownload, updateRestart } from '../../lib/tauri'
 import { autoCheckEnabled, setAutoCheckEnabled } from '../../lib/update'
 import { Toggle } from './shared/Toggle'
 
@@ -21,37 +15,37 @@ export function UpdateSection() {
   const { t } = useTranslation()
   const status = useAppStore((s) => s.updateStatus)
   const setStatus = useAppStore((s) => s.setUpdateStatus)
-  const [busy, setBusy] = useState<'checking' | 'downloading' | null>(null)
-  const [progress, setProgress] = useState<UpdateProgress | null>(null)
-  const [failed, setFailed] = useState(false)
+  // Kept outside the page, so that leaving the settings and coming back shows it still going.
+  const { busy, progress, failed } = useAppStore((s) => s.updateJob)
   const [auto, setAuto] = useState(autoCheckEnabled)
 
-  useEffect(() => {
-    const unlisten = Promise.resolve(onUpdateProgress(setProgress))
-    return () => {
-      void unlisten.then((stop) => stop?.())
-    }
-  }, [])
-
   const check = () => {
-    setBusy('checking')
-    setFailed(false)
+    if (useAppStore.getState().updateJob.busy) return
+    const job = useAppStore.getState().setUpdateJob
+    job({ busy: 'checking', failed: false })
     updateCheck()
       .then(setStatus)
-      .catch(() => setFailed(true))
-      .finally(() => setBusy(null))
+      .catch(() => job({ failed: true }))
+      .finally(() => job({ busy: null }))
   }
 
   // The new files are in place after this; the running app is the old one until it restarts.
   const download = () => {
-    setBusy('downloading')
-    setProgress(null)
-    setFailed(false)
+    if (useAppStore.getState().updateJob.busy) return
+    const job = useAppStore.getState().setUpdateJob
+    job({ busy: 'downloading', progress: null, failed: false })
+    // Its progress is heard while the settings are left too.
+    const listening = Promise.resolve(onUpdateProgress((progress) => job({ progress }))).catch(
+      () => undefined,
+    )
     updateDownload()
       .then(updateCheck)
       .then(setStatus)
-      .catch(() => setFailed(true))
-      .finally(() => setBusy(null))
+      .catch(() => job({ failed: true }))
+      .finally(() => {
+        job({ busy: null })
+        void listening.then((stop) => stop?.())
+      })
   }
 
   const canPatch = status?.available && status.patchBytes !== null

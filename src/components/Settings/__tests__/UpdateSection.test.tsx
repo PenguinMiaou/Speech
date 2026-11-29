@@ -26,7 +26,10 @@ describe('UpdateSection', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
-    useAppStore.setState({ updateStatus: null })
+    useAppStore.setState({
+      updateStatus: null,
+      updateJob: { busy: null, progress: null, failed: false },
+    })
     vi.mocked(tauri.onUpdateProgress).mockResolvedValue(() => {})
   })
   afterEach(cleanup)
@@ -61,6 +64,29 @@ describe('UpdateSection', () => {
 
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('40')
     expect(screen.getByText('6 MB / 15 MB')).toBeTruthy()
+  })
+
+  it('still shows the download going on after the settings were left, and starts no other', async () => {
+    useAppStore.setState({ updateStatus: RELEASE })
+    let report: (progress: { downloaded: number; total: number }) => void = () => {}
+    vi.mocked(tauri.onUpdateProgress).mockImplementation(async (handler) => {
+      report = handler
+      return () => {}
+    })
+    vi.mocked(tauri.updateDownload).mockReturnValue(new Promise(() => {}))
+    const first = render(<UpdateSection />)
+    fireEvent.click(screen.getByText('settings.update.install 1.2.1 15 MB'))
+    await waitFor(() => expect(tauri.updateDownload).toHaveBeenCalled())
+    first.unmount()
+    // Heard while away.
+    act(() => report({ downloaded: 3_000_000, total: 15_000_000 }))
+    render(<UpdateSection />)
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('20')
+    expect(screen.getByText('settings.update.installing').closest('button')).toHaveProperty(
+      'disabled',
+      true,
+    )
+    expect(tauri.updateDownload).toHaveBeenCalledTimes(1)
   })
 
   it('asks before restarting once the new version is in place', async () => {

@@ -4,6 +4,7 @@ pub mod audio;
 pub mod commands;
 pub mod credentials;
 pub mod dictionary_io;
+pub mod direct_replace;
 pub mod docx;
 pub mod error;
 pub mod file_transcribe;
@@ -889,6 +890,7 @@ pub fn run() {
             // Initialize data directory and database
             let data_dir = app.path().app_data_dir()?;
             applog::init(&data_dir);
+            applog::follow(app.handle());
             local_stt::init(&data_dir);
             voice_isolation::init(&data_dir);
             speakers::init(&data_dir);
@@ -1301,6 +1303,7 @@ pub fn run() {
             commands::dictionary::get_correction_rules,
             commands::dictionary::add_correction_rule,
             commands::dictionary::update_correction_rule,
+            commands::dictionary::set_correction_rule_direct,
             commands::dictionary::remove_correction_rule,
             commands::dictionary::set_correction_rule_enabled,
             commands::dictionary::preview_dictionary_import,
@@ -1316,6 +1319,7 @@ pub fn run() {
             commands::misc::get_hotkey_registration_error,
             commands::misc::get_hotkey_status,
             commands::misc::get_system_diagnostics,
+            commands::misc::diagnostic_report,
             commands::config::set_auto_start,
             commands::config::set_capsule_auto_hide,
         ])

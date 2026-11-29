@@ -3,7 +3,8 @@ import { invoke } from '@tauri-apps/api/core'
 import { useAppStore } from '../stores/appStore'
 
 export function useRecording() {
-  const { pipelineState, resetRecording } = useAppStore()
+  const pipelineState = useAppStore((s) => s.pipelineState)
+  const resetRecording = useAppStore((s) => s.resetRecording)
 
   const startRecording = useCallback(async () => {
     resetRecording()

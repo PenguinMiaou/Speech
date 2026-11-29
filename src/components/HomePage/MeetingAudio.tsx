@@ -145,6 +145,7 @@ export const MeetingAudio = forwardRef<AudioHandle, Props>(function MeetingAudio
         type="button"
         onClick={toggle}
         aria-label={t(playing ? 'meeting.pause' : 'meeting.play')}
+        title={t(playing ? 'meeting.pause' : 'meeting.play')}
         className="flex h-8 w-8 flex-none cursor-pointer items-center justify-center rounded-full border-none bg-text-primary text-bg-primary"
       >
         {playing ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" />}

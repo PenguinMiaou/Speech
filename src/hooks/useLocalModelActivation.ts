@@ -32,7 +32,23 @@ export function useLocalModelActivation() {
 
     const unlisten = Promise.resolve(
       onLocalSttProgress((event) => {
-        if (event.phase === 'ready') void activate(event.model_id)
+        const store = useAppStore.getState()
+        store.setLocalModelProgress(event)
+        if (event.phase !== 'ready') return
+        // Turned on only where it is still what the user wants: not when another model was
+        // asked for after it, nor when another service or model was chosen meanwhile.
+        const asked = store.localModelAsked
+        if (asked) {
+          const { stt_provider, stt_local_model } = store.config
+          const still =
+            asked.model === event.model_id &&
+            asked.provider === stt_provider &&
+            asked.local === stt_local_model
+          // The ask is kept after: a model asked for earlier that is ready later is still
+          // not the one wanted.
+          if (!still) return
+        }
+        void activate(event.model_id)
       }),
     )
     return () => {

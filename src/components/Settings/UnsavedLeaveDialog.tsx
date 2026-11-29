@@ -6,10 +6,12 @@ interface Props {
   onSave: () => void
   onDiscard: () => void
   onStay: () => void
+  /** What was changed, said in place of the settings. */
+  body?: string
 }
 
 /** Asked when the user leaves Settings with edits not yet saved: save them, drop them, or stay. */
-export function UnsavedLeaveDialog({ saving, onSave, onDiscard, onStay }: Props) {
+export function UnsavedLeaveDialog({ saving, onSave, onDiscard, onStay, body }: Props) {
   const { t } = useTranslation()
   const saveRef = useRef<HTMLButtonElement>(null)
   const titleId = useId()
@@ -44,7 +46,7 @@ export function UnsavedLeaveDialog({ saving, onSave, onDiscard, onStay }: Props)
             {t('settings.leaveTitle')}
           </h3>
           <p id={bodyId} className="mt-1.5 text-[13px] leading-relaxed text-text-secondary">
-            {t('settings.leaveBody')}
+            {body ?? t('settings.leaveBody')}
           </p>
         </div>
         <div className="flex justify-end gap-2 border-t border-border px-4 py-3">

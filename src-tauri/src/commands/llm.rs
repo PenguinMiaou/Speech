@@ -19,8 +19,15 @@ fn build_fetch_models_request(
 }
 
 fn models_http_error(status: u16, body: &str) -> String {
-    let snippet: String = body.trim().chars().take(300).collect();
-    format!("HTTP {status}: {snippet}")
+    let snippet: String = crate::llm::protocol::readable_error_body(body)
+        .chars()
+        .take(300)
+        .collect();
+    if snippet.is_empty() {
+        format!("HTTP {status}")
+    } else {
+        format!("HTTP {status}: {snippet}")
+    }
 }
 
 #[tauri::command]
@@ -184,13 +191,11 @@ pub async fn bench_llm_connection(
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let details: String = resp
-            .text()
-            .await
-            .unwrap_or_default()
-            .chars()
-            .take(200)
-            .collect();
+        let details: String =
+            crate::llm::protocol::readable_error_body(&resp.text().await.unwrap_or_default())
+                .chars()
+                .take(200)
+                .collect();
         return Err(if details.is_empty() {
             format!("HTTP {status}")
         } else {

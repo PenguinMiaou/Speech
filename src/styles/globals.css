@@ -441,14 +441,23 @@ body,
     border-color 0.15s ease;
 }
 
-.jelly-btn:hover,
-.btn-quiet:hover {
+.jelly-btn:hover:not(:disabled),
+.btn-quiet:hover:not(:disabled) {
   background: var(--color-bg-secondary);
 }
 
-.jelly-btn:active,
-.btn-quiet:active {
+.jelly-btn:active:not(:disabled),
+.btn-quiet:active:not(:disabled) {
   background: var(--color-bg-tertiary);
+}
+
+/* A button that cannot be used now looks it, and does not answer the pointer. */
+.jelly-btn:disabled,
+.btn-quiet:disabled,
+.jelly-btn-accent:disabled {
+  opacity: 0.5;
+  cursor: default;
+  filter: none;
 }
 
 .jelly-nav-active {
@@ -466,11 +475,11 @@ body,
   transition: filter 0.15s ease;
 }
 
-.jelly-btn-accent:hover {
+.jelly-btn-accent:hover:not(:disabled) {
   filter: brightness(1.07);
 }
 
-.jelly-btn-accent:active {
+.jelly-btn-accent:active:not(:disabled) {
   filter: brightness(0.95);
 }
 
@@ -494,8 +503,15 @@ body,
   transition: filter 0.15s ease;
 }
 
-.btn-record:hover {
+.btn-record:hover:not(:disabled) {
   filter: brightness(0.93);
+}
+
+/* A button that cannot be used now looks it, and does not darken under the pointer. */
+.btn-record:disabled {
+  opacity: 0.5;
+  cursor: default;
+  filter: none;
 }
 
 .btn-quiet:focus-visible,
@@ -706,4 +722,24 @@ body,
 }
 ::highlight(find-current) {
   background-color: color-mix(in srgb, var(--color-warning) 60%, transparent);
+}
+
+/* The capsule at rest breathes, drawn by the browser rather than by script each frame: it
+ * may be on screen all day. */
+@keyframes capsule-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.02);
+  }
+}
+.capsule-breathe {
+  animation: capsule-breathe 3s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .capsule-breathe {
+    animation: none;
+  }
 }

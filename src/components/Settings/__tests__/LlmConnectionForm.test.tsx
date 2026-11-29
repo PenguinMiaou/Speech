@@ -405,6 +405,62 @@ describe('LlmConnectionForm', () => {
     ).toBe(true)
   })
 
+  it('keeps a typed name that nothing listed matches when the list is left by a click away', () => {
+    mockStore.llmModels = ['qwen/qwen3.8-27b']
+    render(<LlmConnectionForm />)
+    openModelList()
+    const search = screen.getByPlaceholderText('settings.modelSearchPlaceholder')
+    // A search that finds a model is only a search.
+    fireEvent.change(search, { target: { value: 'qwen' } })
+    fireEvent.mouseDown(document.body)
+    expect(mockStore.updateConfig).not.toHaveBeenCalled()
+    openModelList()
+    fireEvent.change(screen.getByPlaceholderText('settings.modelSearchPlaceholder'), {
+      target: { value: 'my-model ' },
+    })
+    expect(screen.getByRole('option', { name: /my-model/ })).toBeTruthy()
+    fireEvent.mouseDown(document.body)
+    expect(mockStore.updateConfig).toHaveBeenCalledWith({ llm_model: 'my-model' })
+  })
+
+  it('says what a gateway that gave up waiting means', async () => {
+    vi.mocked(benchLlmConnection).mockRejectedValue(
+      'HTTP 504 Gateway Timeout: 504 Gateway Time-out',
+    )
+    render(<LlmConnectionForm />)
+    await screen.findByDisplayValue('stored-key')
+    fireEvent.click(screen.getByRole('button', { name: 'settings.test' }))
+    expect(await screen.findByText('settings.llmGatewayHint')).toBeTruthy()
+  })
+
+  it('drops the result of a test of a key changed before it came back', async () => {
+    let answer: (result: { latencyMs: number; reasoningActive: boolean }) => void = () => {}
+    vi.mocked(benchLlmConnection).mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    render(<LlmConnectionForm />)
+    await screen.findByDisplayValue('stored-key')
+    fireEvent.click(screen.getByRole('button', { name: 'settings.test' }))
+    await waitFor(() => expect(benchLlmConnection).toHaveBeenCalled())
+    fireEvent.change(screen.getByLabelText('settings.apiKey'), { target: { value: 'other-key' } })
+    answer({ latencyMs: 90, reasoningActive: false })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mockStore.setLlmTestStatus).not.toHaveBeenCalledWith('success')
+    expect(mockStore.setLlmLatencyMs).not.toHaveBeenCalledWith(90)
+  })
+
+  it('can test again once a model picked during a test let the test go', async () => {
+    let answer: (result: { latencyMs: number; reasoningActive: boolean }) => void = () => {}
+    vi.mocked(benchLlmConnection).mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    mockStore.llmModels = ['qwen/qwen3.8-27b', 'other-model']
+    const { rerender } = render(<LlmConnectionForm />)
+    await screen.findByDisplayValue('stored-key')
+    fireEvent.click(screen.getByRole('button', { name: 'settings.test' }))
+    await waitFor(() => expect(benchLlmConnection).toHaveBeenCalled())
+    mockStore.config = { ...baseConfig, llm_model: 'other-model' }
+    rerender(<LlmConnectionForm />)
+    answer({ latencyMs: 90, reasoningActive: false })
+    await waitFor(() => expect(mockStore.setLlmTestStatus).toHaveBeenLastCalledWith('idle'))
+  })
+
   it('shows the service error when the model test fails', async () => {
     vi.mocked(benchLlmConnection).mockRejectedValue('HTTP 401: invalid key')
     render(<LlmConnectionForm />)

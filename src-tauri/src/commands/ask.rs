@@ -306,6 +306,10 @@ pub enum PendingAskMessage {
 }
 
 fn emit_capsule_state(app: &tauri::AppHandle, state: PipelineState) {
+    // As for a dictation, an Ask brings back a capsule lost after the screen was locked.
+    if crate::pipeline::starts_recording(state) {
+        crate::pipeline::bring_capsule_back(app);
+    }
     let _ = app.emit("pipeline:state", state);
 }
 
@@ -661,6 +665,7 @@ fn build_ask_stt_config(
             .then(|| config.stt_aliyun_qwen_region.clone()),
         vocabulary: Vec::new(),
         prompt: None,
+        live_text: false,
     }
 }
 

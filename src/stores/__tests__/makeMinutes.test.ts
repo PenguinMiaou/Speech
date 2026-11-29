@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as tauri from '../../lib/tauri'
+import { toast } from '../../components/toast-service'
 import { findSpeakerNames, initialMeeting, makeMinutes, useMeetingStore } from '../meetingStore'
 
 vi.mock('../../lib/tauri')
+vi.mock('../../components/toast-service', () => ({ toast: { error: vi.fn() } }))
 
 const kept = {
   id: 'm-1',
@@ -22,8 +24,12 @@ describe('minutes made of a kept meeting in one go', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     useMeetingStore.setState(initialMeeting)
-    vi.mocked(tauri.meetingGet).mockResolvedValue({ ...kept })
-    vi.mocked(tauri.meetingSave).mockResolvedValue()
+    // What is kept is what is read back, as on disk.
+    let onDisk: tauri.MeetingRecord = { ...kept }
+    vi.mocked(tauri.meetingGet).mockImplementation(async () => ({ ...onDisk }))
+    vi.mocked(tauri.meetingSave).mockImplementation(async (meeting) => {
+      onDisk = { ...meeting }
+    })
     vi.mocked(tauri.meetingPolish).mockResolvedValue(['We ship Friday.', 'OK.'])
     vi.mocked(tauri.meetingSpeakersCheck).mockImplementation(async (pieces) => pieces)
     vi.mocked(tauri.meetingMinutes).mockResolvedValue('# Decided\nShip Friday')
@@ -63,14 +69,36 @@ describe('minutes made of a kept meeting in one go', () => {
   })
 
   it('still tidies up the words of a meeting only put right as it was recorded', async () => {
-    vi.mocked(tauri.meetingGet).mockResolvedValue({
+    vi.mocked(tauri.meetingGet).mockImplementationOnce(async () => ({
       ...kept,
       unpolished: { text: 'S 1  00:00\num we ship fryday\n\nS 2  00:05\nok', live: true },
-    })
+    }))
     await makeMinutes('S', 'm-1', 'the template', null)
     expect(tauri.meetingPolish).toHaveBeenCalled()
     // What it changed is told against the words as first heard.
     expect(vi.mocked(tauri.meetingSave).mock.lastCall?.[0].unpolished?.text).toContain('fryday')
+  })
+
+  it('keeps the words as heard for compare with a meeting that is not open', async () => {
+    await makeMinutes('S', 'm-1', 'the template', null)
+    expect(vi.mocked(tauri.meetingSave).mock.lastCall?.[0].unpolished).toEqual({
+      text: kept.transcript,
+    })
+  })
+
+  it('keeps what was changed elsewhere in the meeting while its minutes were written', async () => {
+    let edited: tauri.MeetingRecord = { ...kept }
+    vi.mocked(tauri.meetingGet).mockImplementation(async () => ({ ...edited }))
+    vi.mocked(tauri.meetingSave).mockImplementation(async (meeting) => {
+      edited = { ...meeting }
+    })
+    vi.mocked(tauri.meetingMinutes).mockImplementation(async () => {
+      // The user puts a note and a title in meanwhile.
+      edited = { ...edited, notes: 'later note', title: 'Renamed' }
+      return '# Decided'
+    })
+    await makeMinutes('S', 'm-1', 'the template', null)
+    expect(edited).toMatchObject({ notes: 'later note', title: 'Renamed', minutes: '# Decided' })
   })
 
   it('writes the kept sound out anew first when asked to', async () => {
@@ -99,6 +127,7 @@ describe('minutes made of a kept meeting in one go', () => {
 
   it('keeps the words that were put right when the minutes could not be written', async () => {
     vi.mocked(tauri.meetingMinutes).mockRejectedValue('llm_not_configured')
+    useMeetingStore.setState({ id: 'm-1', text: kept.transcript })
     await makeMinutes('S', 'm-1', 'the template', null)
     expect(vi.mocked(tauri.meetingSave).mock.lastCall?.[0]).toMatchObject({
       transcript: 'S 1  00:00\nWe ship Friday.\n\nS 2  00:05\nOK.',
@@ -110,6 +139,7 @@ describe('minutes made of a kept meeting in one go', () => {
 
   it('writes minutes of the words as heard when they could not be put right', async () => {
     vi.mocked(tauri.meetingPolish).mockRejectedValue('timeout')
+    useMeetingStore.setState({ id: 'm-1', text: kept.transcript })
     await makeMinutes('S', 'm-1', 'the template', null)
     expect(tauri.meetingMinutes).toHaveBeenCalledWith(
       'Ann  00:00\num we ship friday\n\nS 2  00:05\nok',
@@ -120,6 +150,14 @@ describe('minutes made of a kept meeting in one go', () => {
     )
     // The user is told that the text was not tidied up, and the minutes stand.
     expect(useMeetingStore.getState().error).toBe('meeting.polishFailed')
+  })
+
+  it('says what went wrong wherever the user is when the meeting is not open', async () => {
+    vi.mocked(tauri.meetingMinutes).mockRejectedValue('timeout')
+    useMeetingStore.setState({ id: 'm-2' })
+    await makeMinutes('S', 'm-1', 'the template', null)
+    expect(useMeetingStore.getState().error).toBeNull()
+    expect(toast.error).toHaveBeenCalledTimes(1)
   })
 
   it('writes the minutes in the language last picked', async () => {
@@ -160,7 +198,7 @@ describe('minutes made of a kept meeting in one go', () => {
     const first = makeMinutes('S', 'm-1', 'the template', null)
     await makeMinutes('S', 'm-2', 'the template', null)
     await first
-    expect(tauri.meetingGet).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(tauri.meetingGet).mock.calls.every(([id]) => id === 'm-1')).toBe(true)
   })
 })
 

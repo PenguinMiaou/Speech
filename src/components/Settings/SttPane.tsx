@@ -188,7 +188,20 @@ export function SttPane() {
     [credentialProvider, isAppleSpeech, isLocalQwen3],
   )
 
+  // What is tested, as it is now: a test that comes back after it changed is let be.
+  const tested = [
+    apiKeyDraft,
+    config.stt_provider,
+    config.stt_custom_base_url,
+    config.stt_custom_model,
+    volcengineResourceId,
+    config.stt_aliyun_qwen_region,
+  ].join('\n')
+  const testedNow = useRef(tested)
+  testedNow.current = tested
+
   const handleTest = async () => {
+    const asked = tested
     setSttTestStatus('testing')
     setSttLatencyMs(null)
     setTestErrorMessage(null)
@@ -221,10 +234,11 @@ export function SttPane() {
       } else {
         ms = await benchSttConnection(apiKeyDraft, config.stt_provider)
       }
-      console.log('[STT Test] Received latency:', ms, 'type:', typeof ms)
+      if (testedNow.current !== asked) return
       setSttLatencyMs(ms)
       setSttTestStatus('success')
     } catch (err) {
+      if (testedNow.current !== asked) return
       console.error('[STT Test] Error:', err)
       setTestErrorMessage(err instanceof Error ? err.message : typeof err === 'string' ? err : null)
       setSttTestStatus('error')

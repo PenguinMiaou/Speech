@@ -255,6 +255,18 @@ describe('History search, filter and paging', () => {
     expect(screen.getByText('history.loadMore')).toBeTruthy()
   }, 20_000) // Rendering a full page of 200 rows is slow under jsdom.
 
+  it('leaves out an older page that came after the history was cleared', async () => {
+    const first = Array.from({ length: 200 }, (_, i) => ({ ...notes, id: 1000 - i }))
+    useAppStore.setState({ history: first })
+    let page: (entries: (typeof notes)[]) => void = () => {}
+    vi.mocked(getHistory).mockReturnValueOnce(new Promise((resolve) => (page = resolve)))
+    render(<History />)
+    fireEvent.click(screen.getByText('history.loadMore'))
+    act(() => useAppStore.setState({ history: [] }))
+    await act(async () => page([{ ...mail, id: 700 }]))
+    expect(useAppStore.getState().history).toEqual([])
+  }, 20_000)
+
   it('offers no load more when the first page is not full', () => {
     render(<History />)
     expect(screen.queryByRole('button', { name: 'history.loadMore' })).toBeNull()

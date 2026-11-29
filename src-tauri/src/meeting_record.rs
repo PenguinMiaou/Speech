@@ -496,7 +496,7 @@ pub fn cut_point(samples: &[i16], finishing: bool) -> Option<usize> {
 }
 
 /// The end of what was said so far, for the recognizer to go on from.
-fn context(said: &str) -> Option<String> {
+pub(crate) fn context(said: &str) -> Option<String> {
     let skip = said.chars().count().saturating_sub(CONTEXT_CHARS);
     let tail: String = said.chars().skip(skip).collect();
     let tail = tail.trim();
@@ -675,7 +675,7 @@ pub enum Heard {
 
 /// When to guess at the words that are not settled yet. A machine that needs long for a
 /// guess makes fewer of them, and one that needs very long makes none.
-struct Guessing {
+pub(crate) struct Guessing {
     guessed_at: usize,
     every: usize,
     off: bool,
@@ -692,18 +692,18 @@ impl Default for Guessing {
 }
 
 impl Guessing {
-    fn due(&self, unsettled: usize) -> bool {
+    pub(crate) fn due(&self, unsettled: usize) -> bool {
         !self.off && unsettled >= RATE && unsettled >= self.guessed_at + self.every
     }
 
-    fn took(&mut self, unsettled: usize, elapsed: std::time::Duration) {
+    pub(crate) fn took(&mut self, unsettled: usize, elapsed: std::time::Duration) {
         self.guessed_at = unsettled;
         self.off = elapsed > SLOWEST_GUESS;
         let twice = (elapsed.as_secs_f64() * 2.0 * RATE as f64) as usize;
         self.every = twice.max(GUESS_EVERY);
     }
 
-    fn settled(&mut self) {
+    pub(crate) fn settled(&mut self) {
         self.guessed_at = 0;
     }
 }

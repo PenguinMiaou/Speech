@@ -193,6 +193,28 @@ fn translation_missed(req: &PolishRequest, text: &str) -> bool {
         && !language_guard::reads_as(text, &req.target_lang)
 }
 
+/// The most of the user's terms one polish is given: a long list costs time on every
+/// dictation and weakens each term.
+const MOST_TERMS: usize = 200;
+
+/// The user's terms to give polish: those the words said already hold first, then the
+/// newest, at most [`MOST_TERMS`].
+pub fn terms_for(said: &str, dictionary: &[String]) -> Vec<String> {
+    if dictionary.len() <= MOST_TERMS {
+        return dictionary.to_vec();
+    }
+    let said = said.to_lowercase();
+    let (heard, rest): (Vec<&String>, Vec<&String>) = dictionary
+        .iter()
+        .partition(|term| said.contains(&term.to_lowercase()));
+    heard
+        .into_iter()
+        .chain(rest.into_iter().rev())
+        .take(MOST_TERMS)
+        .cloned()
+        .collect()
+}
+
 /// Polishes with the main model and, when that fails before any text reached the user,
 /// once more with the fallback model on the same service.
 pub async fn polish_with_fallback(
@@ -223,6 +245,17 @@ pub async fn polish_with_fallback(
 #[cfg(test)]
 mod provider_capability_tests {
     use super::*;
+
+    #[test]
+    fn polish_is_given_the_terms_said_then_the_newest() {
+        let few = vec!["Alpha".to_string(), "Beta".to_string()];
+        assert_eq!(terms_for("x", &few), few);
+        let many: Vec<String> = (0..300).map(|n| format!("term{n:03}")).collect();
+        let chosen = terms_for("we spoke of TERM007 today", &many);
+        assert_eq!(chosen.len(), MOST_TERMS);
+        assert_eq!(chosen[0], "term007");
+        assert_eq!(chosen[1], "term299");
+    }
 
     #[test]
     fn ollama_is_keyless_and_remote_providers_require_keys() {

@@ -1,7 +1,14 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { FileText } from 'lucide-react'
-import { getSystemDiagnostics, logReveal, type DiagnosticRow } from '../../lib/tauri'
+import { Download, FileText } from 'lucide-react'
+import {
+  diagnosticReport,
+  getSystemDiagnostics,
+  logReveal,
+  saveTextFile,
+  type DiagnosticRow,
+} from '../../lib/tauri'
+import { toast } from '../toast-service'
 
 const PART: Record<string, string> = {
   microphone: 'settings.diagnosticMicrophone',
@@ -54,6 +61,21 @@ export function DiagnosticsSection() {
       >
         <FileText size={14} />
         {t('settings.showLog')}
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          void Promise.resolve(diagnosticReport())
+            .then((report) =>
+              saveTextFile(report, `speech-report-${new Date().toISOString().slice(0, 10)}.txt`),
+            )
+            .catch(() => toast.error(t('settings.exportReportFailed')))
+        }
+        title={t('settings.exportReportHint')}
+        className="ml-2 inline-flex items-center gap-1.5 rounded-md border border-border bg-bg-secondary px-3 py-2 text-[13px] text-text-primary transition-colors hover:bg-bg-tertiary"
+      >
+        <Download size={14} />
+        {t('settings.exportReport')}
       </button>
       {failed && <p className="text-[12px] text-error">{t('settings.diagnosticsUnavailable')}</p>}
       {rows && rows.length > 0 && (

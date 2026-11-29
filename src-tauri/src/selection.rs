@@ -1,3 +1,4 @@
+#[cfg(target_os = "macos")]
 use enigo::Keyboard as _;
 use unicode_segmentation::UnicodeSegmentation;
 

@@ -131,6 +131,7 @@ export const FindInText = forwardRef<FindHandle, Props>(function FindInText(
             <button
               type="button"
               aria-label={t('meeting.findPrevious')}
+              title={t('meeting.findPrevious')}
               onClick={() => step(-1)}
               className="btn-quiet px-1"
             >
@@ -139,6 +140,7 @@ export const FindInText = forwardRef<FindHandle, Props>(function FindInText(
             <button
               type="button"
               aria-label={t('meeting.findNext')}
+              title={t('meeting.findNext')}
               onClick={() => step(1)}
               className="btn-quiet px-1"
             >
@@ -147,6 +149,7 @@ export const FindInText = forwardRef<FindHandle, Props>(function FindInText(
             <button
               type="button"
               aria-label={t('common.close')}
+              title={t('common.close')}
               onClick={() => setQuery('')}
               className="btn-quiet px-1"
             >
@@ -180,6 +183,7 @@ export const FindInText = forwardRef<FindHandle, Props>(function FindInText(
               <button
                 type="button"
                 aria-label={t('meeting.previousTurn')}
+                title={t('meeting.previousTurn')}
                 onClick={() => nextTurn(speaker, -1)}
                 className="btn-quiet px-1"
               >
@@ -188,6 +192,7 @@ export const FindInText = forwardRef<FindHandle, Props>(function FindInText(
               <button
                 type="button"
                 aria-label={t('meeting.nextTurn')}
+                title={t('meeting.nextTurn')}
                 onClick={() => nextTurn(speaker)}
                 className="btn-quiet px-1"
               >

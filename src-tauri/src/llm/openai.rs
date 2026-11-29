@@ -43,9 +43,10 @@ impl LlmProvider for OpenAiProvider {
             .as_ref()
             .is_some_and(|s| !s.trim().is_empty());
 
+        let terms = super::terms_for(&req.raw_text, &req.dictionary);
         let system_prompt = prompt::build_context_system_prompt(prompt::ContextPromptOptions {
             context: &req.context,
-            dictionary: &req.dictionary,
+            dictionary: &terms,
             correction_rules: &req.correction_rules,
             polish_style: &req.polish_style,
             personal_style_prompt: "",
@@ -141,6 +142,7 @@ impl LlmProvider for OpenAiProvider {
                     } else {
                         let status = resp.status();
                         let text = resp.text().await.unwrap_or_default();
+                        let text = super::protocol::readable_error_body(&text);
                         let sanitized = bounded_error_body(&text);
                         return Err(AppError::Api {
                             status: status.as_u16(),
@@ -240,27 +242,29 @@ impl LlmProvider for OpenAiProvider {
                 callback(&held_back);
             }
 
-            // If content was empty but reasoning_content had text, use it as output.
-            // This handles GLM thinking-mode where the API puts all output in reasoning_content.
-            if full_text.is_empty() && !reasoning_text.is_empty() {
-                tracing::warn!(
-                    "LLM content empty, using reasoning_content ({} chars) as output",
-                    reasoning_text.len()
-                );
-                callback(&reasoning_text);
-                full_text = reasoning_text;
-            } else if full_text.is_empty() {
+            // A reply of reasoning alone is never typed: it fails, so that the fallback model
+            // or the words as they were said are used instead.
+            super::usage::report(used);
+            if protocol::reasoned_only(&full_text, reasoning_text.chars().count()) {
+                return Err(reasoning_only_error(reasoning_text.chars().count()));
+            }
+            if full_text.is_empty() {
                 tracing::error!("LLM streaming returned no content and no reasoning_content");
             }
 
-            super::usage::report(used);
             Ok(PolishResponse {
                 polished_text: full_text,
             })
         } else {
             // Non-streaming mode
             let v: serde_json::Value = response.json().await?;
-            let text = protocol::strip_think_block(&protocol::response_text(api_kind, &v));
+            let text = protocol::strip_think_block(&protocol::reply_text(api_kind, &v));
+            let reasoning = v["choices"][0]["message"]["reasoning_content"]
+                .as_str()
+                .map_or(0, |reasoned| reasoned.chars().count());
+            if protocol::reasoned_only(&text, reasoning) {
+                return Err(reasoning_only_error(reasoning));
+            }
 
             if text.is_empty() {
                 tracing::warn!(
@@ -293,6 +297,18 @@ fn bounded_error_body(text: &str) -> &str {
         .map(|(index, c)| index + c.len_utf8())
         .unwrap_or(text.len());
     &text[..end]
+}
+
+/// The failure of a reply that holds only what the model reasoned.
+fn reasoning_only_error(reasoning_chars: usize) -> AppError {
+    crate::applog::note(
+        "polish",
+        &format!("the model reasoned ({reasoning_chars} chars) and gave no text; not typed"),
+    );
+    AppError::Api {
+        status: 200,
+        body: "the model replied with its reasoning only and no text".to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -400,6 +416,35 @@ mod tests {
             .unwrap();
         assert_eq!(response.polished_text, "clean text");
         assert_eq!(*seen.lock().unwrap(), "clean text");
+    }
+
+    #[tokio::test]
+    async fn a_reply_of_reasoning_alone_is_never_typed() {
+        let server = MockServer::start().await;
+        let stream = [
+            r#"data: {"choices":[{"delta":{"reasoning_content":"The user wants"}}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning_content":" a cleaner line."}}]}"#,
+            "data: [DONE]",
+        ]
+        .join("\n\n");
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(stream))
+            .mount(&server)
+            .await;
+
+        let seen = Arc::new(Mutex::new(String::new()));
+        let sink = seen.clone();
+        let on_chunk: ChunkCallback =
+            Box::new(move |chunk: &str| sink.lock().unwrap().push_str(chunk));
+        let reply = OpenAiProvider::new()
+            .polish(
+                &config(&server, "some-model", "chat_completions"),
+                &test_dictation_request("raw"),
+                Some(&on_chunk),
+            )
+            .await;
+        assert!(reply.is_err());
+        assert_eq!(*seen.lock().unwrap(), "");
     }
 
     #[tokio::test]

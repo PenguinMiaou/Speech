@@ -181,6 +181,12 @@ export function LlmConnectionForm({ meeting = false }: { meeting?: boolean } = {
     [apiFormat, apiKey, baseUrl, connection, provider],
   )
 
+  // The connection and model as they are now, for a test that comes back after either changed.
+  const current = useRef({ connection, model: chosenModel })
+  /** Counts the tests run, so that one left behind does not touch a newer one. */
+  const testRun = useRef(0)
+  current.current = { connection, model: chosenModel }
+
   const resetConnection = () => {
     setTestStatus('idle')
     setLatencyMs(null)
@@ -223,17 +229,27 @@ export function LlmConnectionForm({ meeting = false }: { meeting?: boolean } = {
     setTestError(null)
     setReasoningActive(false)
 
+    // What a test finds is of the connection it was asked for: one changed meanwhile is left
+    // untested, and the test can be run again.
+    const asked = connection
+    const run = ++testRun.current
+    const changed = () => {
+      const moved = current.current.connection !== asked
+      if (moved && testRun.current === run) setTestStatus('idle')
+      return moved
+    }
     let listed: string[] = []
     let fetchError: string | null = null
     setFetching(true)
     try {
       listed = chatModelsOnly(await fetchLlmModels(apiKey, provider, baseUrl, apiFormat))
-      setModels(listed)
+      if (!changed()) setModels(listed)
     } catch (error) {
       fetchError = errorText(error) ?? t('settings.connectionFailed')
     } finally {
       setFetching(false)
     }
+    if (changed()) return
 
     let model = chosenModel.trim()
     if (!model) {
@@ -253,13 +269,21 @@ export function LlmConnectionForm({ meeting = false }: { meeting?: boolean } = {
       return
     }
 
+    // The model chosen, or the one the test filled in, unless another was picked meanwhile.
+    const modelChanged = () => {
+      const moved = ![chosenModel.trim(), model].includes(current.current.model.trim())
+      if (moved && testRun.current === run) setTestStatus('idle')
+      return moved
+    }
     // A failed list says little on its own: some services have no model list at all.
     try {
       const result = await benchLlmConnection(apiKey, provider, baseUrl, model, apiFormat)
+      if (changed() || modelChanged()) return
       setLatencyMs(result.latencyMs)
       setReasoningActive(result.reasoningActive)
       setTestStatus('success')
     } catch (error) {
+      if (changed() || modelChanged()) return
       setTestError(errorText(error) ?? t('settings.connectionFailed'))
       setTestStatus('error')
     }
@@ -344,6 +368,11 @@ export function LlmConnectionForm({ meeting = false }: { meeting?: boolean } = {
             <XCircle size={13} className="mt-[1px] flex-shrink-0" />
             <span>{testError || t('settings.connectionFailed')}</span>
           </div>
+        )}
+        {testError && /^HTTP (502|503|504)\b/.test(testError) && (
+          <p className="mt-1 ml-[17px] text-[12px] text-text-secondary">
+            {t('settings.llmGatewayHint')}
+          </p>
         )}
         <p
           className={`mt-1.5 text-[11px] ${credentialError ? 'text-error' : 'text-text-tertiary'}`}
@@ -526,12 +555,21 @@ function ModelPicker({
     setQuery('')
     setActive(0)
   }, [])
-  useDismiss(rootRef, open, close)
 
   const typed = query.trim()
   const shown = typed
     ? models.filter((model) => model.toLowerCase().includes(typed.toLowerCase()))
     : models
+  // A name typed that nothing listed matches is the model meant, also when the list is left
+  // by a click elsewhere, not only on Enter: a service whose list cannot be fetched has none.
+  const typedName = shown.length === 0 ? typed : ''
+  const leave = useRef(close)
+  leave.current = () => {
+    if (typedName && typedName !== value) onChange(typedName)
+    close()
+  }
+  const dismiss = useCallback(() => leave.current(), [])
+  useDismiss(rootRef, open, dismiss)
 
   // Opening the list times the models in it, a few at a time, and closing it stops.
   const listed = shown.slice(0, MOST_TIMED).join('\n')
@@ -629,9 +667,25 @@ function ModelPicker({
                 </button>
               ))}
             </div>
+          ) : typedName ? (
+            <div role="listbox">
+              <button
+                type="button"
+                role="option"
+                aria-selected={typedName === value}
+                onClick={() => commit(typedName)}
+                className={`${OPTION_CLASS} bg-bg-secondary`}
+              >
+                <LlmLogo id={llmLogoForModel(typedName)} />
+                <span className="min-w-0 flex-1 truncate text-left">{typedName}</span>
+                <span className="flex-shrink-0 text-[11px] text-text-tertiary">
+                  {t('settings.modelUseTyped')}
+                </span>
+              </button>
+            </div>
           ) : (
             <p className="px-2 py-1.5 text-[12px] text-text-tertiary">
-              {t(typed ? 'settings.modelUseTyped' : 'settings.modelListEmpty')}
+              {t('settings.modelListEmpty')}
             </p>
           )}
         </div>

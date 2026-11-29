@@ -84,7 +84,13 @@ import { NAV_AGAIN } from '../../lib/router'
 import { openContextMenu } from '../ContextMenu'
 import { localModelName } from '../../lib/local-model-names'
 import { plainOf } from '../../lib/meeting-format'
-import { BUILT_IN, TemplateGallery, templateText } from './TemplateGallery'
+import {
+  lastTemplate,
+  rememberTemplate,
+  stillThere,
+  TemplateGallery,
+  templateText,
+} from './TemplateGallery'
 import { MeetingTerms } from './MeetingTerms'
 import { Toggle } from '../Settings/shared/Toggle'
 import { Transcript } from './Transcript'
@@ -131,13 +137,13 @@ import {
   whenTranslated,
   type MeetingPhase,
 } from '../../stores/meetingStore'
-import { MeetingMinutes } from './MeetingMinutes'
+import { MeetingMinutes, MOST_ANSWERS } from './MeetingMinutes'
 import { MeetingOverviewPanel } from './MeetingOverviewPanel'
 import { MinutesForm } from './MinutesForm'
 import { CopyButton } from '../CopyButton'
 import { useDismiss } from '../../hooks/useDismiss'
 import { create } from 'zustand'
-import { forgetPacked } from '../../stores/meetingStore'
+import { forgetPacked, type MeetingState } from '../../stores/meetingStore'
 import { toast } from '../toast-service'
 import { byDay, dayName, MEETING_ORDERS, ordered, type MeetingOrder } from '../../lib/meeting-list'
 import { FindInText, type FindHandle } from './FindInText'
@@ -199,6 +205,15 @@ function remembered(key = SPEAKERS_KEY, fallback = false): boolean {
   } catch {
     return fallback
   }
+}
+
+/** What the meeting card shown now does when work begun on an earlier one goes on: the next
+ * file waiting, and models that finished downloading. The card is left and shown anew as the
+ * user goes elsewhere, and work it began goes on meanwhile. */
+const files = {
+  transcribe: (_path: string, _options: TranscribeOptions) => {},
+  speakersReady: () => {},
+  timesReady: () => {},
 }
 
 function remember(on: boolean, key = SPEAKERS_KEY) {
@@ -339,6 +354,7 @@ export function MeetingCard() {
     translatingAt,
     sorting,
     tidying,
+    tidyWaiting,
     unpolished,
     terms,
     namesFound,
@@ -349,7 +365,9 @@ export function MeetingCard() {
     times,
   } = useMeetingStore()
   const [past, setPast] = useState<MeetingSummary[]>([])
-  const [query, setQuery] = useState('')
+  const { query, asking, answer } = useMeetingStore((state) => state.listAsk)
+  const ask = (next: Partial<MeetingState['listAsk']>) =>
+    useMeetingStore.setState(({ listAsk }) => ({ listAsk: { ...listAsk, ...next } }))
   /** The folder whose meetings the list shows; empty for all of them. */
   const [picked, setPicked] = useState(() => {
     try {
@@ -398,16 +416,17 @@ export function MeetingCard() {
       // The choice then lasts only for this run.
     }
   }
-  const [asking, setAsking] = useState(false)
-  const [answer, setAnswer] = useState<string | null>(null)
   const askAll = () => {
     const question = query.trim()
-    if (!question || asking) return
-    setAsking(true)
-    setAnswer(null)
+    if (!question || useMeetingStore.getState().listAsk.asking) return
+    ask({ asking: true, answer: null })
     set({ error: null })
     Promise.resolve(meetingsAsk(question))
-      .then((said) => setAnswer(said ?? ''))
+      // An answer to a question no longer in the box is let be.
+      .then((said) => {
+        if (useMeetingStore.getState().listAsk.query.trim() === question)
+          ask({ answer: said ?? '' })
+      })
       .catch((reason) =>
         set({
           error: String(reason).includes('llm_not_configured')
@@ -415,7 +434,7 @@ export function MeetingCard() {
             : 'meeting.error.ask',
         }),
       )
-      .finally(() => setAsking(false))
+      .finally(() => ask({ asking: false }))
   }
   /** The meetings that hold what is looked for; null while nothing is looked for. */
   const [found, setFound] = useState<MeetingSummary[] | null>(null)
@@ -477,7 +496,7 @@ export function MeetingCard() {
   // or with no meeting, only to look at, add to or take from.
   const [picking, setPicking] = useState<{ meeting: MeetingSummary | null } | null>(null)
   const [templates, setTemplates] = useState<MinutesTemplate[]>([])
-  const [template, setTemplate] = useState(BUILT_IN)
+  const [template, setTemplate] = useState(lastTemplate)
   /** The kept sound of the meeting minutes are to be made of, and whether it is written
    * out anew first. */
   const [sound, setSound] = useState<string | null>(null)
@@ -551,20 +570,34 @@ export function MeetingCard() {
       })
       .catch(() => toast.error(t('meeting.error.folder')))
   }
-  /** The files to be turned into text after the one in hand. */
-  const [waiting, setWaiting] = useState<string[]>([])
-  const waitingRef = useRef<string[]>([])
-  const queue = (paths: string[]) => {
-    waitingRef.current = paths
-    setWaiting(paths)
+  // The files waiting and the models downloading are kept with the meeting, not this card,
+  // so that leaving the page and coming back shows them and goes on with them.
+  const waiting = useMeetingStore((state) => state.fileQueue)
+  const queue = (files: MeetingState['fileQueue']) => set({ fileQueue: files })
+  const given = (paths: string[]) =>
+    paths.map((path) => ({ path, options: { ...optionsRef.current } }))
+  const waitingNow = () => useMeetingStore.getState().fileQueue
+  const several = {
+    get current() {
+      return useMeetingStore.getState().fileRun
+    },
+    set current(run: { running: boolean; failed: boolean }) {
+      set({ fileRun: run })
+    },
   }
-  /** Set while several files are worked through, and once one of them has failed. */
-  const several = useRef({ running: false, failed: false })
   const set = useMeetingStore.setState
   const setText = (text: string | null) => set({ text })
   const setError = (error: string | null) => set({ error })
   const setKept = (kept: string | null) => set({ kept })
-  const going = tidying !== null
+  /** Whether this meeting is being tidied up, or waits for another to be first. */
+  const going = tidying !== null && tidying.id === id
+  /** Whether minutes being made write a meeting out anew, with the recognizer. */
+  const writingOutAnew = () => {
+    const { making: now } = useMeetingStore.getState()
+    return now !== null && now.steps[now.at] === 'text'
+  }
+  const outAnew = making !== null && making.steps[making.at] === 'text'
+  const waitingTidy = id !== null && tidyWaiting.includes(id)
   /** Counts the seconds while a file is worked on, so that the time shown moves. */
   const [, tick] = useState(0)
   const [level, setLevel] = useState({ seconds: 0, volume: 0, waiting: 0 })
@@ -600,11 +633,15 @@ export function MeetingCard() {
    * reports may be older than the user's click. */
   const pausing = useRef(0)
   const notesRef = useRef<HTMLTextAreaElement>(null)
-  const [download, setDownload] = useState<number | null>(null)
+  const download = useMeetingStore((state) => state.modelDownload.speakers)
+  const setDownload = (speakers: number | null) =>
+    set(({ modelDownload }) => ({ modelDownload: { ...modelDownload, speakers } }))
   /** The model that tells when each word was said: whether it is here, and wanted. */
   const [timesInstalled, setTimesInstalled] = useState(false)
   const [wordTimes, setWordTimes] = useState(false)
-  const [timesDownload, setTimesDownload] = useState<number | null>(null)
+  const timesDownload = useMeetingStore((state) => state.modelDownload.times)
+  const setTimesDownload = (times: number | null) =>
+    set(({ modelDownload }) => ({ modelDownload: { ...modelDownload, times } }))
   const exactTimes = useRef(false)
   exactTimes.current = wordTimes && timesInstalled
   /** After a recording: the time of each word, where the model for that is installed. */
@@ -696,7 +733,7 @@ export function MeetingCard() {
         }
         keep()
         // The next file begins a meeting of its own, so this one is named first.
-        return waitingRef.current.length > 0 ? named.current : undefined
+        return waitingNow().length > 0 ? named.current : undefined
       })
       .catch((reason) => {
         if (String(reason).includes('stopped')) {
@@ -716,7 +753,7 @@ export function MeetingCard() {
         }
         const code = KNOWN_ERRORS.find((known) => String(reason).includes(known))
         setError(`meeting.error.${code ?? 'failed'}`)
-        several.current.failed = several.current.running
+        several.current = { ...several.current, failed: several.current.running }
         // A meeting that could not be written out anew stays as it was.
         if (same) {
           set({ text: was.text, names: was.names, times: was.times, voicesAtHand: false })
@@ -732,10 +769,11 @@ export function MeetingCard() {
       })
       .finally(() => {
         enter('idle')
-        const [next, ...rest] = waitingRef.current
+        const [next, ...rest] = waitingNow()
         if (next) {
           queue(rest)
-          transcribeRef.current(next)
+          // The card shown now, if the page was left and shown again meanwhile.
+          files.transcribe(next.path, next.options)
         } else {
           if (several.current.failed) setError('meeting.error.someFailed')
           several.current = { running: false, failed: false }
@@ -743,9 +781,10 @@ export function MeetingCard() {
       })
   }
 
-  const transcribe = (path: string) => {
-    if (now() !== 'idle' || useMeetingStore.getState().making) return
-    finish(Promise.resolve(transcribeFile(path, optionsRef.current)))
+  const transcribe = (path: string, options: TranscribeOptions = optionsRef.current) => {
+    if (now() !== 'idle') return
+    if (writingOutAnew()) return void toast.error(t('meeting.waitTranscribing'))
+    finish(Promise.resolve(transcribeFile(path, options)))
   }
   const transcribeRef = useRef(transcribe)
   transcribeRef.current = transcribe
@@ -753,22 +792,34 @@ export function MeetingCard() {
   const transcribeAll = (paths: string[]) => {
     if (paths.length === 0) return
     if (now() === 'working') {
-      several.current.running = true
-      queue([...waitingRef.current, ...paths])
+      several.current = { ...several.current, running: true }
+      queue([...waitingNow(), ...given(paths)])
     } else if (now() === 'idle') {
+      if (writingOutAnew()) return void toast.error(t('meeting.waitTranscribing'))
       several.current = { running: paths.length > 1, failed: false }
-      queue(paths.slice(1))
+      queue(given(paths.slice(1)))
       transcribe(paths[0])
     }
   }
   const transcribeAllRef = useRef(transcribeAll)
   transcribeAllRef.current = transcribeAll
+  useEffect(() => {
+    files.transcribe = (path, options) => transcribeRef.current(path, options)
+    files.speakersReady = () => {
+      setSpeakersInstalled(true)
+      setSpeakers(true)
+    }
+    files.timesReady = () => {
+      setTimesInstalled(true)
+      setWordTimes(true)
+    }
+  })
 
   useEffect(() => {
-    if (phase !== 'working' && !going) return
+    if (phase !== 'working' && tidying === null) return
     const ticking = window.setInterval(() => tick((seconds) => seconds + 1), 1000)
     return () => window.clearInterval(ticking)
-  }, [phase, going])
+  }, [phase, tidying === null])
 
   useEffect(() => {
     const dropped = Promise.resolve(onFileDropped((paths) => transcribeAllRef.current(paths)))
@@ -785,6 +836,9 @@ export function MeetingCard() {
       .then((status) => {
         if (!status) return
         setSpeakersInstalled(status.installed)
+        // One downloading still, begun before the page was left, is shown going on.
+        if (status.downloading && useMeetingStore.getState().modelDownload.speakers === null)
+          setDownload(0)
         // Telling speakers apart is on until the user turns it off.
         setSpeakers(status.installed && remembered(SPEAKERS_KEY, true))
       })
@@ -799,6 +853,8 @@ export function MeetingCard() {
       .then((status) => {
         if (!status) return
         setTimesInstalled(status.installed)
+        if (status.downloading && useMeetingStore.getState().modelDownload.times === null)
+          setTimesDownload(0)
         setWordTimes(status.installed && remembered(WORD_TIMES_KEY, true))
       })
       .catch(() => {})
@@ -879,9 +935,8 @@ export function MeetingCard() {
     setError(null)
     Promise.resolve(installWordTimes())
       .then(() => {
-        setTimesInstalled(true)
-        setWordTimes(true)
         remember(true, WORD_TIMES_KEY)
+        files.timesReady()
       })
       .catch(() => setError('meeting.error.timesDownload'))
       .finally(() => setTimesDownload(null))
@@ -898,9 +953,8 @@ export function MeetingCard() {
     setError(null)
     Promise.resolve(installSpeakerModels())
       .then(() => {
-        setSpeakersInstalled(true)
-        setSpeakers(true)
         remember(true)
+        files.speakersReady()
       })
       .catch(() => setError('meeting.error.speakerDownload'))
       .finally(() => setDownload(null))
@@ -919,7 +973,10 @@ export function MeetingCard() {
   const bySpeaker = speakers && speakersInstalled
 
   const record = () => {
-    if (now() !== 'idle' || useMeetingStore.getState().making) return
+    if (now() !== 'idle') return
+    // Minutes need only the language model, so a meeting can be recorded meanwhile; the
+    // recognizer is shared only while minutes write a meeting out anew.
+    if (writingOutAnew()) return void toast.error(t('meeting.waitTranscribing'))
     setQuietPaused(null)
     setTab((shown) => (shown === 'overview' ? 'text' : shown))
     set({
@@ -1057,6 +1114,12 @@ export function MeetingCard() {
   const left =
     percent !== null && workingSince !== null ? remaining(workingSince, percent / 100) : null
   const stepSpeakers = { label: t('meeting.stepSpeakers'), icon: <Users size={11} /> }
+  /** Said of a meeting whose tidy-up waits for another's to end. */
+  const queuedNote = (
+    <span role="status" className="mt-1 block text-[12px] text-text-tertiary">
+      {t('meeting.polishQueued')}
+    </span>
+  )
   const tidyingBar = tidying && (
     <Going
       label={t('meeting.polish')}
@@ -1095,7 +1158,10 @@ export function MeetingCard() {
     setAgainFirst(!meeting?.has_minutes)
     setPicking({ meeting })
     void Promise.resolve(minutesTemplates())
-      .then((all) => setTemplates(all ?? []))
+      .then((all) => {
+        setTemplates(all ?? [])
+        setTemplate((now) => stillThere(now, all ?? []))
+      })
       .catch(() => {})
     if (meeting)
       void Promise.resolve(meetingAudio(meeting.id))
@@ -1257,20 +1323,38 @@ export function MeetingCard() {
   const removePast = (summary: MeetingSummary) =>
     deleteMeeting(summary.id, summary.title?.trim() || plainOf(summary.preview))
 
-  const written = text ?? (recorded ? meetingText(paragraphs, label) : null)
-  const speakerNumbers = written ? speakersIn(written, label) : []
-  const result = written === null ? null : renameSpeakers(written, label, names)
+  // Worked out again only when the words, names or times change, not on each render: a long
+  // meeting is read through whole for each of them, and the card renders as it plays.
+  const written = useMemo(
+    () => text ?? (recorded ? meetingText(paragraphs, label) : null),
+    [text, recorded, paragraphs, label],
+  )
+  const speakerNumbers = useMemo(
+    () => (written ? speakersIn(written, label) : []),
+    [written, label],
+  )
+  const result = useMemo(
+    () => (written === null ? null : renameSpeakers(written, label, names)),
+    [written, label, names],
+  )
   // Copied or saved, the text names a speaker once while they go on, as it reads here.
-  const shared =
-    written === null ? '' : renameSpeakers(withRunsJoined(written, label, names), label, names)
+  const shared = useMemo(
+    () =>
+      written === null ? '' : renameSpeakers(withRunsJoined(written, label, names), label, names),
+    [written, label, names],
+  )
   // A text that carries times can also be saved as subtitles.
-  const timedText = written !== null && subtitles(written, label, names, times, 'srt') !== ''
-  const asSubtitles = timedText
-    ? {
-        srt: () => subtitles(plainOf(written), label, names, times, 'srt'),
-        vtt: () => subtitles(plainOf(written), label, names, times, 'vtt'),
-      }
-    : undefined
+  const timedText = useMemo(
+    () => written !== null && subtitles(written, label, names, times, 'srt') !== '',
+    [written, label, names, times],
+  )
+  const asSubtitles =
+    timedText && written !== null
+      ? {
+          srt: () => subtitles(plainOf(written), label, names, times, 'srt'),
+          vtt: () => subtitles(plainOf(written), label, names, times, 'vtt'),
+        }
+      : undefined
   const peopleBox = (
     <input
       key={id ?? 'new'}
@@ -1695,7 +1779,7 @@ export function MeetingCard() {
           { label: t('contextMenu.open'), onSelect: () => open(summary) },
           {
             label: t('meeting.minutes'),
-            disabled: making !== null || tidying !== null,
+            disabled: making !== null || (tidying !== null && tidying.id !== summary.id),
             onSelect: () => pickTemplate(summary),
           },
           { label: t('meeting.folder'), onSelect: () => setMoving(summary.id) },
@@ -1732,6 +1816,7 @@ export function MeetingCard() {
         </span>
         {tidying?.id === summary.id && making?.id !== summary.id && tidyingBar}
         {making?.id === summary.id && makingBar}
+        {tidyWaiting.includes(summary.id) && queuedNote}
       </button>
       {summary.has_minutes && (
         <span className="text-[12px] text-text-tertiary">{t('meeting.tabMinutes')}</span>
@@ -1802,6 +1887,7 @@ export function MeetingCard() {
       <button
         type="button"
         aria-label={t('meeting.deleteMeeting')}
+        title={t('meeting.deleteMeeting')}
         onClick={() => removePast(summary)}
         className="cursor-pointer border-none bg-transparent p-1 text-text-tertiary opacity-50 transition-opacity hover:text-error focus-visible:opacity-100 group-hover:opacity-100"
       >
@@ -1930,13 +2016,20 @@ export function MeetingCard() {
             <button
               type="button"
               onClick={choose}
+              disabled={outAnew}
               aria-label={t('meeting.chooseFile')}
-              title={t('meeting.chooseFile')}
+              title={t(outAnew ? 'meeting.waitTranscribing' : 'meeting.chooseFile')}
               className="btn-quiet px-2.5"
             >
               <FolderOpen size={16} />
             </button>
-            <button type="button" onClick={record} className="btn-record">
+            <button
+              type="button"
+              onClick={record}
+              disabled={outAnew}
+              title={outAnew ? t('meeting.waitTranscribing') : undefined}
+              className="btn-record"
+            >
               <Mic size={15} />
               {t('meeting.record')}
             </button>
@@ -1986,7 +2079,7 @@ export function MeetingCard() {
         )}
         {detail && (
           <div className="relative flex shrink-0 items-center gap-2">
-            {sorting && (
+            {sorting !== null && sorting === id && (
               <span
                 role="status"
                 aria-label={t('meeting.speakersAgain')}
@@ -2022,10 +2115,16 @@ export function MeetingCard() {
             <button
               type="button"
               onClick={() => (heard && !heard.live ? setAskingAgain(true) : polish())}
-              disabled={going || making !== null}
-              aria-busy={going}
-              aria-label={t('meeting.polish')}
-              title={t('meeting.polish')}
+              disabled={going || waitingTidy || making !== null}
+              aria-busy={going || waitingTidy}
+              aria-label={t(waitingTidy ? 'meeting.polishQueued' : 'meeting.polish')}
+              title={t(
+                waitingTidy
+                  ? 'meeting.polishQueued'
+                  : making !== null
+                    ? 'meeting.waitMinutes'
+                    : 'meeting.polish',
+              )}
               className="btn-quiet px-2.5 disabled:opacity-50"
             >
               <PenLine size={16} className={going ? 'animate-pulse' : undefined} />
@@ -2034,7 +2133,9 @@ export function MeetingCard() {
             <button
               type="button"
               onClick={() =>
-                void saveTextFile(shared, t('meeting.fileName'), asSubtitles, plainOf(shared))
+                void Promise.resolve(
+                  saveTextFile(shared, t('meeting.fileName'), asSubtitles, plainOf(shared)),
+                ).catch(() => toast.error(t('meeting.error.export')))
               }
               aria-label={t('meeting.save')}
               title={t('meeting.save')}
@@ -2074,7 +2175,14 @@ export function MeetingCard() {
                       >
                         {t('meeting.saveAudio')}
                       </button>
-                      <button type="button" role="menuitem" onClick={again} className={item}>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={again}
+                        disabled={making !== null}
+                        title={making !== null ? t('meeting.waitMinutes') : undefined}
+                        className={`${item} disabled:opacity-50`}
+                      >
                         {t('meeting.again')}
                       </button>
                       <button type="button" role="menuitem" onClick={forget} className={item}>
@@ -2198,6 +2306,7 @@ export function MeetingCard() {
                     <button
                       type="button"
                       aria-label={t('meeting.forgetVoice', { name })}
+                      title={t('meeting.forgetVoice', { name })}
                       onClick={() =>
                         void Promise.resolve(forgetSpeaker(name))
                           .then((all) => setVoices(all ?? []))
@@ -2378,8 +2487,7 @@ export function MeetingCard() {
             type="search"
             value={query}
             onChange={(event) => {
-              setQuery(event.target.value)
-              setAnswer(null)
+              ask({ query: event.target.value, answer: null })
             }}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) askAll()
@@ -2500,7 +2608,10 @@ export function MeetingCard() {
           templates={templates}
           onTemplates={setTemplates}
           chosen={template}
-          onChoose={setTemplate}
+          onChoose={(name) => {
+            setTemplate(name)
+            rememberTemplate(name)
+          }}
           onClose={() => setPicking(null)}
           confirm={picking.meeting ? { label: t('meeting.minutes'), onConfirm: makeOf } : undefined}
         >
@@ -2609,6 +2720,8 @@ export function MeetingCard() {
               </button>
             ))}
           </div>
+          {/* What is being done to this meeting, above whichever page of it is shown. */}
+          {making?.id === id ? makingBar : going ? tidyingBar : waitingTidy && queuedNote}
           <div hidden={tab !== 'text'} className="flex flex-col gap-4">
             {kept && (
               <MeetingAudio
@@ -2713,7 +2826,6 @@ export function MeetingCard() {
                 ))}
               </ul>
             )}
-            {making?.id === id ? makingBar : tidying?.id === id && tidyingBar}
             {askingAgain && heard && !heard.live && !going && (
               <div
                 role="alertdialog"
@@ -2740,7 +2852,7 @@ export function MeetingCard() {
                 </button>
               </div>
             )}
-            {terms?.id === id && terms.open && !tidying && written !== null && (
+            {terms?.id === id && terms.open && !going && written !== null && (
               <MeetingTerms
                 key={terms.list.map((term) => term.spelling).join('\n')}
                 terms={terms.list}
@@ -2832,6 +2944,7 @@ export function MeetingCard() {
                 <button
                   type="button"
                   aria-label={t('common.close')}
+                  title={t('common.close')}
                   onClick={seeEditHint}
                   className="btn-quiet px-1"
                 >
@@ -2878,7 +2991,7 @@ export function MeetingCard() {
                 names={names}
                 overview={overview}
                 active={tab === 'overview'}
-                busy={phase !== 'idle' || tidying !== null || making?.id === id}
+                busy={phase !== 'idle' || going || making?.id === id}
                 onOverview={(made) => {
                   const forId = id
                   const now = useMeetingStore.getState()
@@ -2930,11 +3043,29 @@ export function MeetingCard() {
                 }}
                 answers={answers}
                 onAnswers={(next) => {
-                  set({ answers: next })
-                  persist()
+                  const forId = id
+                  if (useMeetingStore.getState().id === forId) {
+                    set({ answers: next })
+                    persist()
+                    return
+                  }
+                  // Another meeting was opened while the answer came: it goes with the
+                  // meeting it was asked of, before the answers that meeting now has.
+                  if (!forId || next.length === 0) return
+                  void Promise.resolve(meetingGet(forId))
+                    .then((kept) =>
+                      kept
+                        ? meetingSave({
+                            ...kept,
+                            answers: [next[0], ...(kept.answers ?? [])].slice(0, MOST_ANSWERS),
+                          })
+                        : undefined,
+                    )
+                    .catch(() => {})
                 }}
                 onWrite={id ? (template) => writeMinutes(id, template) : undefined}
                 waiting={tidying?.id === id}
+                writing={making?.id === id}
                 blocked={
                   phase !== 'idle' || making !== null || (tidying !== null && tidying.id !== id)
                 }

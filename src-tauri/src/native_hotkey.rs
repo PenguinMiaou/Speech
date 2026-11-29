@@ -209,9 +209,23 @@ struct NativeComboState {
     combo_used: bool,
     hold_base: bool,
     edge_generation: u64,
+    /// Whether the base key's press was kept from the system. Its repeats and its release go
+    /// the same way: a key the system sees go down and never up stays down for it, and every
+    /// key typed after comes with that key held.
+    base_consumed: bool,
+    /// The same for each combo key, by [`combo_slot`].
+    combo_consumed: [bool; 2],
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn combo_slot(combo: NativeComboKey) -> usize {
+    match combo {
+        NativeComboKey::Space => 0,
+        NativeComboKey::LeftShift => 1,
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn activate_pending_hold_base(
     state: &mut NativeComboState,
     bindings: &[NativeMonitoredBinding],
@@ -240,19 +254,34 @@ fn dispatch_native_base_edge(
     handler: &NativeHotkeyHandler,
 ) -> bool {
     if state.base_pressed == pressed {
-        return false;
+        // A key held down repeats its press: each repeat goes where the first press went. A
+        // release with no press seen goes on to the system.
+        return pressed && state.base_consumed;
     }
     state.edge_generation = state.edge_generation.wrapping_add(1);
     if pressed {
         state.base_pressed = true;
         state.combo_used = false;
         state.pending_base_press = has_combo_bindings(bindings, base);
-        if state.pending_base_press {
-            return true;
-        }
-        return dispatch_matching_bindings(bindings, base, true, handler);
+        let consumed =
+            state.pending_base_press || dispatch_matching_bindings(bindings, base, true, handler);
+        state.base_consumed = consumed;
+        return consumed;
     }
 
+    // The release goes where the press went.
+    let consumed = std::mem::take(&mut state.base_consumed);
+    let _ = release_native_base(state, bindings, base, handler);
+    consumed
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn release_native_base(
+    state: &mut NativeComboState,
+    bindings: &[NativeMonitoredBinding],
+    base: NativeHotkeyTrigger,
+    handler: &NativeHotkeyHandler,
+) -> bool {
     if state.pending_base_press && !state.combo_used {
         if state.hold_base {
             state.base_pressed = false;
@@ -291,6 +320,23 @@ fn dispatch_native_combo_edge(
     pressed: bool,
     handler: &NativeHotkeyHandler,
 ) -> bool {
+    let slot = combo_slot(combo);
+    if !pressed && !state.combo_consumed[slot] {
+        // Pressed before the base key, the system saw it go down: it sees it go up too.
+        if state.base_pressed {
+            if let Some(trigger) = NativeHotkeyTrigger::from_base_combo(base, combo) {
+                let _ = dispatch_matching_bindings(bindings, trigger, false, handler);
+            }
+        }
+        return false;
+    }
+    if !pressed {
+        state.combo_consumed[slot] = false;
+        if let Some(trigger) = NativeHotkeyTrigger::from_base_combo(base, combo) {
+            let _ = dispatch_matching_bindings(bindings, trigger, false, handler);
+        }
+        return true;
+    }
     if !state.base_pressed {
         return false;
     }
@@ -310,7 +356,9 @@ fn dispatch_native_combo_edge(
         state.combo_used = true;
         state.pending_base_press = false;
     }
-    dispatch_matching_bindings(bindings, trigger, pressed, handler)
+    let consumed = dispatch_matching_bindings(bindings, trigger, pressed, handler);
+    state.combo_consumed[slot] = consumed;
+    consumed
 }
 
 #[cfg(target_os = "macos")]
@@ -718,9 +766,9 @@ mod platform {
 #[cfg(target_os = "windows")]
 mod platform {
     use super::{
-        dispatch_native_base_edge, dispatch_native_combo_edge, monitored_bindings_for_base,
-        NativeComboKey, NativeComboState, NativeHotkeyHandler, NativeHotkeyTrigger,
-        NativeMonitoredBinding,
+        activate_pending_hold_base, dispatch_native_base_edge, dispatch_native_combo_edge,
+        monitored_bindings_for_base, NativeComboKey, NativeComboState, NativeHotkeyHandler,
+        NativeHotkeyTrigger, NativeMonitoredBinding,
     };
     use std::ptr;
     use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering as AtomicOrdering};
@@ -730,6 +778,7 @@ mod platform {
     use windows_sys::Win32::Foundation::{GetLastError, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
         SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK,
@@ -737,6 +786,8 @@ mod platform {
     };
 
     const STARTUP_TIMEOUT: Duration = Duration::from_secs(3);
+    /// How long a held Right Alt waits for a combo key before it counts as held on its own.
+    const HOLD_COMBO_GRACE_PERIOD: Duration = Duration::from_millis(200);
     const ACCEPT_SYNTHETIC_EVENTS_ENV: &str = "OPENTYPELESS_ACCEPT_SYNTHETIC_HOTKEY_EVENTS";
 
     const WM_KEYDOWN: usize = 0x0100;
@@ -789,7 +840,7 @@ mod platform {
     impl PlatformNativeMonitor {
         pub fn start(
             bindings: Vec<super::NativeHotkeyBinding>,
-            _hold_dictation: bool,
+            hold_dictation: bool,
             handler: NativeHotkeyHandler,
         ) -> Result<Self, String> {
             let bindings = monitored_bindings_for_base(bindings, NativeHotkeyTrigger::RightAlt);
@@ -802,7 +853,15 @@ mod platform {
             let thread_startup = Arc::clone(&startup);
             let thread = thread::Builder::new()
                 .name("opentypeless-native-hotkey-win".to_string())
-                .spawn(move || run_keyboard_hook_loop(bindings, handler, thread_startup, status_tx))
+                .spawn(move || {
+                    run_keyboard_hook_loop(
+                        bindings,
+                        hold_dictation,
+                        handler,
+                        thread_startup,
+                        status_tx,
+                    )
+                })
                 .map_err(|error| {
                     format!("Failed to spawn Windows native hotkey monitor thread: {error}")
                 })?;
@@ -852,10 +911,12 @@ mod platform {
     }
 
     struct CallbackContext {
-        bindings: Vec<NativeMonitoredBinding>,
+        bindings: Arc<Vec<NativeMonitoredBinding>>,
         handler: NativeHotkeyHandler,
         hook: std::sync::Mutex<Option<HHOOK>>,
-        state: std::sync::Mutex<NativeComboState>,
+        state: Arc<std::sync::Mutex<NativeComboState>>,
+        /// Set once the hook is taken out, so that a hold waiting to start does not.
+        cancelled: Arc<AtomicBool>,
     }
 
     unsafe impl Send for CallbackContext {}
@@ -863,6 +924,7 @@ mod platform {
 
     fn run_keyboard_hook_loop(
         bindings: Vec<NativeMonitoredBinding>,
+        hold_dictation: bool,
         handler: NativeHotkeyHandler,
         startup: Arc<WindowsStartupState>,
         status_tx: mpsc::Sender<Result<u32, String>>,
@@ -881,11 +943,21 @@ mod platform {
                 return;
             }
 
+            // Held to dictate, a bare Right Alt starts once no combo key followed it.
+            let hold_base = hold_dictation
+                && bindings.iter().any(|binding| {
+                    binding.binding.trigger == NativeHotkeyTrigger::RightAlt
+                        && binding.binding.role == crate::hotkey::HotkeyRole::Dictation
+                });
             let context = Box::into_raw(Box::new(CallbackContext {
-                bindings,
+                bindings: Arc::new(bindings),
                 handler,
                 hook: std::sync::Mutex::new(None),
-                state: std::sync::Mutex::new(NativeComboState::default()),
+                state: Arc::new(std::sync::Mutex::new(NativeComboState {
+                    hold_base,
+                    ..NativeComboState::default()
+                })),
+                cancelled: Arc::new(AtomicBool::new(false)),
             }));
             HOOK_CONTEXT.store(context, AtomicOrdering::SeqCst);
 
@@ -915,13 +987,29 @@ mod platform {
                     AtomicOrdering::SeqCst,
                 );
                 drop(Box::from_raw(context));
+                let error = GetLastError();
+                crate::applog::note(
+                    "hotkey",
+                    &format!("the Right Alt hook could not be put in: Win32 error {error}"),
+                );
                 let _ = status_tx.send(Err(format!(
-                    "Failed to install Windows native hotkey keyboard hook: Win32 error {}",
-                    GetLastError()
+                    "Failed to install Windows native hotkey keyboard hook: Win32 error {error}"
                 )));
                 return;
             }
             *(*context).hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+            crate::applog::note(
+                "hotkey",
+                &format!(
+                    "Right Alt hook on for {}",
+                    (*context)
+                        .bindings
+                        .iter()
+                        .map(|each| each.binding.trigger.canonical())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            );
 
             if startup.is_cancelled() {
                 cleanup_context(context);
@@ -950,12 +1038,14 @@ mod platform {
     }
 
     unsafe fn cleanup_context(context: *mut CallbackContext) {
+        (*context).cancelled.store(true, AtomicOrdering::SeqCst);
         if let Some(hook) = (*context)
             .hook
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
         {
+            crate::applog::note("hotkey", "Right Alt hook off");
             if UnhookWindowsHookEx(hook) == 0 {
                 tracing::warn!(
                     "Failed to unhook Windows native hotkey keyboard hook: {}",
@@ -983,6 +1073,22 @@ mod platform {
             if (!injected || accept_synthetic_events())
                 && dispatch_keyboard_event(keyboard.vkCode, wparam)
             {
+                // A release kept from a system that holds the key down would leave it down:
+                // every key typed after would come with it. It is sent again instead, after
+                // the mask key, so that it is not a tap of Alt opening the menu bar of the app
+                // in front: input sent from here comes after the event in hand, so the release
+                // itself is kept and the system gets both in that order.
+                let released = matches!(wparam, WM_KEYUP | WM_SYSKEYUP);
+                if released && GetAsyncKeyState(keyboard.vkCode as i32) < 0 {
+                    crate::applog::note(
+                        "hotkey",
+                        &format!(
+                            "the system held key {:#x} down; it is let go after the mask key",
+                            keyboard.vkCode
+                        ),
+                    );
+                    crate::output::windows_modifier_guard::release(&[keyboard.vkCode as u16]);
+                }
                 return 1;
             }
         }
@@ -1004,13 +1110,20 @@ mod platform {
 
         let mut state = context.state.lock().unwrap_or_else(|e| e.into_inner());
         match vk_code {
-            VK_RMENU => dispatch_native_base_edge(
-                &mut state,
-                &context.bindings,
-                NativeHotkeyTrigger::RightAlt,
-                pressed,
-                &context.handler,
-            ),
+            VK_RMENU => {
+                let was_pressed = state.base_pressed;
+                let consumed = dispatch_native_base_edge(
+                    &mut state,
+                    &context.bindings,
+                    NativeHotkeyTrigger::RightAlt,
+                    pressed,
+                    &context.handler,
+                );
+                if pressed && !was_pressed && state.hold_base && state.pending_base_press {
+                    schedule_hold(context, state.edge_generation);
+                }
+                consumed
+            }
             VK_SPACE => dispatch_native_combo_edge(
                 &mut state,
                 &context.bindings,
@@ -1028,6 +1141,33 @@ mod platform {
                 &context.handler,
             ),
             _ => false,
+        }
+    }
+
+    /// Starts a held Right Alt once the grace period passes with no combo key pressed.
+    fn schedule_hold(context: &CallbackContext, generation: u64) {
+        let state = Arc::clone(&context.state);
+        let bindings = Arc::clone(&context.bindings);
+        let handler = Arc::clone(&context.handler);
+        let cancelled = Arc::clone(&context.cancelled);
+        if let Err(error) = thread::Builder::new()
+            .name("opentypeless-right-alt-hold".to_string())
+            .spawn(move || {
+                thread::sleep(HOLD_COMBO_GRACE_PERIOD);
+                if cancelled.load(AtomicOrdering::SeqCst) {
+                    return;
+                }
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = activate_pending_hold_base(
+                    &mut state,
+                    &bindings,
+                    NativeHotkeyTrigger::RightAlt,
+                    generation,
+                    &handler,
+                );
+            })
+        {
+            tracing::warn!("Failed to schedule Right Alt hold hotkey: {error}");
         }
     }
 
@@ -1083,6 +1223,117 @@ mod tests {
         let handler: Arc<dyn Fn(NativeHotkeyEvent) + Send + Sync> = Arc::new(|_| {});
 
         assert!(runtime.install(Vec::new(), false, handler).is_ok());
+    }
+
+    fn right_alt_bindings(triggers: &[NativeHotkeyTrigger]) -> Vec<NativeMonitoredBinding> {
+        triggers
+            .iter()
+            .enumerate()
+            .map(|(index, trigger)| {
+                NativeMonitoredBinding::new(NativeHotkeyBinding {
+                    role: crate::hotkey::HotkeyRole::Dictation,
+                    index,
+                    trigger: *trigger,
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_held_hotkey_keeps_its_repeats_and_release_from_the_system_as_its_press() {
+        // Held down, Windows repeats the key's press. Each repeat that reached the system
+        // while the release did not left Right Alt held down for every app after.
+        let bindings = right_alt_bindings(&[NativeHotkeyTrigger::RightAlt]);
+        let handler: NativeHotkeyHandler = Arc::new(|_| {});
+        let mut state = NativeComboState::default();
+        let base = NativeHotkeyTrigger::RightAlt;
+        assert!(dispatch_native_base_edge(
+            &mut state, &bindings, base, true, &handler
+        ));
+        for _ in 0..5 {
+            assert!(dispatch_native_base_edge(
+                &mut state, &bindings, base, true, &handler
+            ));
+        }
+        assert!(dispatch_native_base_edge(
+            &mut state, &bindings, base, false, &handler
+        ));
+        // A release with no press seen, as after the hook was put in again, goes on.
+        assert!(!dispatch_native_base_edge(
+            &mut state, &bindings, base, false, &handler
+        ));
+    }
+
+    #[test]
+    fn held_right_alt_with_combos_starts_after_the_grace_and_stops_on_release() {
+        let bindings = right_alt_bindings(&[
+            NativeHotkeyTrigger::RightAlt,
+            NativeHotkeyTrigger::RightAltSpace,
+        ]);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&events);
+        let handler: NativeHotkeyHandler =
+            Arc::new(move |event| captured.lock().unwrap().push(event.state));
+        let base = NativeHotkeyTrigger::RightAlt;
+        // Without the hold, a press waits for the release and both come at once.
+        let mut state = NativeComboState::default();
+        dispatch_native_base_edge(&mut state, &bindings, base, true, &handler);
+        dispatch_native_base_edge(&mut state, &bindings, base, false, &handler);
+        assert_eq!(
+            std::mem::take(&mut *events.lock().unwrap()),
+            vec![ShortcutState::Pressed, ShortcutState::Released]
+        );
+        // Held to dictate, it starts once the grace is over, and stops on release.
+        let mut state = NativeComboState {
+            hold_base: true,
+            ..NativeComboState::default()
+        };
+        dispatch_native_base_edge(&mut state, &bindings, base, true, &handler);
+        assert!(events.lock().unwrap().is_empty());
+        let generation = state.edge_generation;
+        assert!(activate_pending_hold_base(
+            &mut state, &bindings, base, generation, &handler
+        ));
+        assert_eq!(*events.lock().unwrap(), vec![ShortcutState::Pressed]);
+        dispatch_native_base_edge(&mut state, &bindings, base, false, &handler);
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![ShortcutState::Pressed, ShortcutState::Released]
+        );
+    }
+
+    #[test]
+    fn a_combo_key_pressed_before_the_hotkey_reaches_the_system_both_ways() {
+        let bindings = right_alt_bindings(&[
+            NativeHotkeyTrigger::RightAlt,
+            NativeHotkeyTrigger::RightAltLeftShift,
+        ]);
+        let handler: NativeHotkeyHandler = Arc::new(|_| {});
+        let mut state = NativeComboState::default();
+        let base = NativeHotkeyTrigger::RightAlt;
+        let shift = NativeComboKey::LeftShift;
+        // Shift down before Right Alt: the system has it.
+        assert!(!dispatch_native_combo_edge(
+            &mut state, &bindings, base, shift, true, &handler
+        ));
+        assert!(dispatch_native_base_edge(
+            &mut state, &bindings, base, true, &handler
+        ));
+        // Its release must reach the system too, or Shift stays down.
+        assert!(!dispatch_native_combo_edge(
+            &mut state, &bindings, base, shift, false, &handler
+        ));
+        // A combo pressed while the hotkey is held is kept, with its release, even when the
+        // hotkey is let go first.
+        assert!(dispatch_native_combo_edge(
+            &mut state, &bindings, base, shift, true, &handler
+        ));
+        assert!(dispatch_native_base_edge(
+            &mut state, &bindings, base, false, &handler
+        ));
+        assert!(dispatch_native_combo_edge(
+            &mut state, &bindings, base, shift, false, &handler
+        ));
     }
 
     #[test]

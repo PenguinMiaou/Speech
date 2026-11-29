@@ -23,6 +23,7 @@ const BASELINE_DELAY: Duration = Duration::from_millis(150);
 const OBSERVE_FOR: Duration = Duration::from_secs(60);
 const TICK: Duration = Duration::from_millis(500);
 /// Fields longer than this, in UTF-16 units, are read only at their end.
+#[cfg(target_os = "macos")]
 pub(crate) const WHOLE_FIELD_LIMIT: usize = 100_000;
 /// Share of the inserted text that must remain for a change to count as an edit.
 const EDITED_SHARE: f32 = 0.5;

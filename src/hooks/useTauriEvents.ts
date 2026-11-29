@@ -46,8 +46,12 @@ function safeUnlisten(unlisten: Unlisten) {
 /** The level below which the microphone hears nothing at all; as in the app's back end. */
 const MIC_DEAD_LEVEL = 0.0005
 
-export function useTauriEvents() {
+/** Listens to the back end's events. `history` is false in a window that shows none, which
+ * then does not read it again after each dictation. */
+export function useTauriEvents({ history = true }: { history?: boolean } = {}) {
   const { t } = useTranslation()
+  // The setters never change: they are taken once, so that the many events this hears, such
+  // as the microphone level many times a second, do not render the window again.
   const {
     setAudioVolume,
     setPartialTranscript,
@@ -64,7 +68,7 @@ export function useTauriEvents() {
     setHistory,
     applyPersistedConfigPatch,
     setHotkeyRegistrationError,
-  } = useAppStore()
+  } = useAppStore.getState()
 
   useEffect(() => {
     let cancelled = false
@@ -103,11 +107,13 @@ export function useTauriEvents() {
       if (state === 'preparing' || state === 'idle') {
         setRecordingDeadline(null)
       }
+      // The words shown are of this dictation only.
+      if (state === 'preparing') setPartialTranscript('')
       if (state === 'preparing' || state === 'recording' || state === 'ask_recording') {
         // Clear any previous error when starting a new pipeline run
         setPipelineError(null)
       }
-      if (state === 'idle') {
+      if (state === 'idle' && history) {
         // Don't clear pipelineError here — CapsuleError auto-resets after 2.5s.
         // Clearing here would swallow errors from failed start() calls that
         // transition Recording → Idle in rapid succession.
@@ -225,5 +231,6 @@ export function useTauriEvents() {
     applyPersistedConfigPatch,
     setHotkeyRegistrationError,
     t,
+    history,
   ])
 }

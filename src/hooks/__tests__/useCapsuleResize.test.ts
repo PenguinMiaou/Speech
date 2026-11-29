@@ -389,6 +389,20 @@ describe('useCapsuleResize async updates', () => {
     },
   )
 
+  it('widens the recording capsule once there are words to show', async () => {
+    render(createElement(HookHarness))
+    await waitFor(() => expect(windowApiMocks.hide).toHaveBeenCalled())
+    act(() => useAppStore.setState({ pipelineState: 'recording', partialTranscript: '' }))
+    await waitFor(() =>
+      expect(windowApiMocks.setSize.mock.lastCall?.[0]).toMatchObject({ width: 224, height: 60 }),
+    )
+    act(() => useAppStore.setState({ partialTranscript: 'hello' }))
+    await waitFor(() =>
+      expect(windowApiMocks.setSize.mock.lastCall?.[0]).toMatchObject({ width: 364, height: 84 }),
+    )
+    act(() => useAppStore.setState({ pipelineState: 'idle', partialTranscript: '' }))
+  })
+
   it('prevents a superseded async resize from overwriting the latest window state', async () => {
     render(createElement(HookHarness))
 

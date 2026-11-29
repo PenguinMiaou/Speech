@@ -48,6 +48,20 @@ describe('MeetingOverviewPanel', () => {
     expect(asked).not.toHaveBeenCalled()
   })
 
+  it('asks once for a meeting shown again while its overview is made', async () => {
+    let answer: (made: typeof MADE) => void = () => {}
+    asked.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    const onOverview = vi.fn()
+    render(<MeetingOverviewPanel {...props} meetingId="m-again" onOverview={onOverview} />)
+    cleanup()
+    render(<MeetingOverviewPanel {...props} meetingId="m-again" onOverview={vi.fn()} />)
+    expect(asked).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('status').textContent).toBe('meeting.overviewMaking')
+    answer(MADE)
+    await waitFor(() => expect(onOverview).toHaveBeenCalled())
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+  })
+
   it('keeps what was made with how long the text was', async () => {
     asked.mockResolvedValueOnce(MADE)
     const onOverview = vi.fn()

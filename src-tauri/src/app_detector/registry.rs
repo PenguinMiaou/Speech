@@ -497,6 +497,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn windows_shells_are_terminals() {
+        let registry = AppRegistry::builtin().unwrap();
+        for alias in [
+            "windowsterminal.exe",
+            "cmd.exe",
+            "powershell.exe",
+            "pwsh.exe",
+        ] {
+            let profile = registry.classify(&ContextSignals {
+                process_alias: Some(alias.to_string()),
+                ..ContextSignals::default()
+            });
+            assert_eq!(profile.id, "code.terminal", "{alias}");
+        }
+    }
+
     fn unlisted(name: &str, identity: &str, category: Option<&str>) -> ContextSignals {
         ContextSignals {
             native_identity: Some(identity.to_string()),

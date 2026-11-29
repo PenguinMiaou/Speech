@@ -206,6 +206,17 @@ describe('DictionaryPane', () => {
     expect(screen.getByText('open type less')).toBeInTheDocument()
   })
 
+  it('switches a correction between an AI hint and a plain replacement', async () => {
+    vi.mocked(tauri.setCorrectionRuleDirect).mockResolvedValue(undefined)
+    mockAppStore.correctionRules = [
+      { id: 2, pattern: 'open type less', replacement: 'OpenTypeless', enabled: true },
+    ]
+    render(<DictionaryPane />)
+    fireEvent.click(screen.getByRole('button', { name: 'Corrections' }))
+    fireEvent.click(screen.getByRole('button', { name: 'dictionary.correctionHinted' }))
+    await waitFor(() => expect(tauri.setCorrectionRuleDirect).toHaveBeenCalledWith(2, true))
+  })
+
   it('edits dictionary and correction rows inline', async () => {
     mockAppStore.dictionary = [{ id: 1, word: 'Token', pronunciation: null }]
     mockAppStore.correctionRules = [

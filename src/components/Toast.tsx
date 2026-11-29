@@ -73,6 +73,7 @@ export function ToastContainer() {
               <button
                 type="button"
                 aria-label={t('common.close')}
+                title={t('common.close')}
                 onClick={() => remove(each.id)}
                 className="shrink-0 cursor-pointer border-none bg-transparent p-0.5 text-text-tertiary hover:text-text-primary"
               >

@@ -140,6 +140,8 @@ export function History() {
     try {
       const current = useAppStore.getState().history
       const page = await getHistory(PAGE_SIZE, current.length)
+      // Cleared or put back to the first page meanwhile: the page no longer follows on.
+      if (useAppStore.getState().history !== current) return
       const known = new Set(current.map((entry) => entry.id))
       const next = [...current, ...page.filter((entry) => !known.has(entry.id))]
       setHistory(next)
@@ -343,6 +345,7 @@ export function History() {
                             }}
                             data-history-menu-trigger={entry.id}
                             aria-label={t('history.moreActions')}
+                            title={t('history.moreActions')}
                             aria-haspopup="menu"
                             aria-expanded={menuEntryId === entry.id}
                             className="opacity-40 group-hover:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 p-1.5 rounded-md hover:bg-bg-tertiary transition-opacity duration-150 ease-out bg-transparent border-none cursor-pointer text-text-tertiary hover:text-text-primary flex-shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"

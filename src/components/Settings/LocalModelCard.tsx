@@ -99,7 +99,11 @@ export function LocalModelCard() {
   const { t } = useTranslation()
   const [models, setModels] = useState<LocalModelStatus[]>([])
   const [loaded, setLoaded] = useState(false)
-  const [progress, setProgress] = useState<Record<string, LocalSttProgress>>({})
+  // Kept by the app, so that how an install went is still shown when the settings are
+  // opened again.
+  const progress = useAppStore((s) => s.localModelProgress)
+  const setProgress = useAppStore((s) => s.setLocalModelProgress)
+  const forgetProgress = useAppStore((s) => s.forgetLocalModelProgress)
   const [confirmingDelete, setConfirmingDelete] = useState<string | null>(null)
   const [showAll, setShowAll] = useState(false)
 
@@ -113,7 +117,7 @@ export function LocalModelCard() {
     void refresh()
     const unlisten = Promise.resolve(
       onLocalSttProgress((event) => {
-        setProgress((current) => ({ ...current, [event.model_id]: event }))
+        setProgress(event)
         if (event.phase === 'ready' || event.phase === 'failed' || event.phase === 'cancelled') {
           void refresh()
         }
@@ -125,23 +129,18 @@ export function LocalModelCard() {
   }, [refresh])
 
   const install = (modelId: string) => {
-    setProgress((current) => {
-      const { [modelId]: _previous, ...rest } = current
-      return rest
-    })
+    forgetProgress(modelId)
+    useAppStore.getState().askLocalModel(modelId)
     setModels((current) => current.map((m) => (m.id === modelId ? { ...m, installing: true } : m)))
     installLocalModel(modelId).catch(() => {
-      setProgress((current) => ({
-        ...current,
-        [modelId]: {
-          model_id: modelId,
-          phase: 'failed',
-          downloaded: 0,
-          total: 0,
-          bytes_per_sec: 0,
-          error_code: null,
-        },
-      }))
+      setProgress({
+        model_id: modelId,
+        phase: 'failed',
+        downloaded: 0,
+        total: 0,
+        bytes_per_sec: 0,
+        error_code: null,
+      })
       void refresh()
     })
   }
@@ -149,6 +148,7 @@ export function LocalModelCard() {
   const remove = async (modelId: string) => {
     setConfirmingDelete(null)
     await deleteLocalModel(modelId)
+    forgetProgress(modelId)
     await refresh()
   }
 

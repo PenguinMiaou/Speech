@@ -917,6 +917,31 @@ pub async fn get_hotkey_status(
     ))
 }
 
+/// A report to send when something goes wrong: the shareable settings, the checks and the
+/// newest part of the app log, as text to keep in a file.
+#[tauri::command]
+pub async fn diagnostic_report(
+    config_state: tauri::State<'_, storage::ConfigManager>,
+    hotkey_error: tauri::State<'_, HotkeyRegistrationError>,
+    hotkey_supervisor: tauri::State<'_, HotkeySupervisor>,
+) -> Result<String, String> {
+    let config = config_state.load().await.map_err(|e| e.to_string())?;
+    let mut checks = get_system_diagnostics(config_state, hotkey_error, hotkey_supervisor).await?;
+    without_device_names(&mut checks);
+    let settings = serde_json::to_value(&config).map_err(|e| e.to_string())?;
+    let checks = serde_json::to_value(&checks).map_err(|e| e.to_string())?;
+    Ok(crate::applog::report(&settings, &checks))
+}
+
+/// Takes out the microphone's name, which often carries its owner's, keeping its rate.
+fn without_device_names(checks: &mut SystemDiagnosticsReport) {
+    for row in checks.rows.iter_mut().filter(|row| row.id == "microphone") {
+        if let Some((_, rate)) = row.message.rsplit_once(" / ") {
+            row.message = format!("(microphone) / {rate}");
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn get_system_diagnostics(
     config_state: tauri::State<'_, storage::ConfigManager>,
@@ -1660,5 +1685,21 @@ mod tests {
 
         assert_eq!(row.status, DiagnosticStatus::Ok);
         assert!(row.message.contains("text-only"));
+    }
+
+    #[test]
+    fn a_report_names_no_microphone() {
+        let mut checks = SystemDiagnosticsReport {
+            checked_at: String::new(),
+            rows: vec![DiagnosticRow {
+                id: "microphone".to_string(),
+                status: DiagnosticStatus::Ok,
+                message: "Someone's AirPods / 48000 Hz".to_string(),
+                action: None,
+                last_checked_at: String::new(),
+            }],
+        };
+        without_device_names(&mut checks);
+        assert_eq!(checks.rows[0].message, "(microphone) / 48000 Hz");
     }
 }

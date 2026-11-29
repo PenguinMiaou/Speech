@@ -1,4 +1,4 @@
-import type { UpdateStatus } from '../lib/tauri'
+import type { LocalSttProgress, UpdateProgress, UpdateStatus } from '../lib/tauri'
 import { create } from 'zustand'
 import { TARGET_LANGUAGES } from '../lib/constants'
 
@@ -154,6 +154,8 @@ export interface CorrectionRule {
   pattern: string
   replacement: string
   enabled: boolean
+  /** Replaced as soon as the words are recognized, rather than given to polish. */
+  direct?: boolean
 }
 
 export interface CustomScene {
@@ -235,6 +237,8 @@ export interface AppConfig {
   paste_shortcut: PasteShortcut
   windows_sendinput_newline_mode: WindowsSendInputNewlineMode
   streaming_insert_enabled: boolean
+  /** Whether the words said show in the capsule while a dictation is recorded. */
+  dictation_live_text: boolean
   selected_text_enabled: boolean
   theme: Theme
   auto_start: boolean
@@ -272,6 +276,15 @@ export interface RecordingDeadlineSnapshot {
   startedAtUnixMs: number
   deadlineAtUnixMs: number
   effectiveMaxSeconds: number
+}
+
+/** The words said so far in a dictation, when they are to be shown; empty otherwise. */
+export function shownWords(s: {
+  pipelineState: string
+  partialTranscript: string
+  config: { dictation_live_text: boolean }
+}): string {
+  return s.pipelineState === 'recording' && s.config.dictation_live_text ? s.partialTranscript : ''
 }
 
 interface AppState {
@@ -328,6 +341,22 @@ interface AppState {
   // The newest release, once asked for
   updateStatus: UpdateStatus | null
   setUpdateStatus: (status: UpdateStatus | null) => void
+  /** Asking for or installing an update, kept while the settings are left meanwhile. */
+  updateJob: {
+    busy: 'checking' | 'downloading' | null
+    progress: UpdateProgress | null
+    failed: boolean
+  }
+  setUpdateJob: (job: Partial<AppState['updateJob']>) => void
+  /** How the install or check of each local model last went, heard while the settings are
+   * closed too. */
+  localModelProgress: Record<string, LocalSttProgress>
+  setLocalModelProgress: (progress: LocalSttProgress) => void
+  forgetLocalModelProgress: (modelId: string) => void
+  /** The local model the user asked for last, with the service chosen then: once it is
+   * ready it is turned on, unless another was asked for or chosen meanwhile. */
+  localModelAsked: { model: string; provider: string; local: string } | null
+  askLocalModel: (model: string | null) => void
   onboardingStep: number
   setOnboardingStep: (step: number) => void
 
@@ -375,6 +404,9 @@ interface AppState {
 
   // Reset recording state
   resetRecording: () => void
+  /** Set for a moment once dictated text is all typed, to say it is done. */
+  capsuleDone: boolean
+  setCapsuleDone: (done: boolean) => void
 
   // Config snapshot for dirty detection
   savedConfig: AppConfig | null
@@ -390,20 +422,23 @@ export const isWindowsPlatform = () =>
 
 function defaultDictationHotkey(): string {
   if (isMacPlatform()) return 'Fn'
+  if (isWindowsPlatform()) return 'RightAlt'
   return 'Ctrl+/'
 }
 
 function defaultDictationHotkeyMode(): HotkeyMode {
-  return isMacPlatform() ? 'toggle' : 'hold'
+  return isMacPlatform() || isWindowsPlatform() ? 'toggle' : 'hold'
 }
 
 function defaultAskHotkey(): string {
   if (isMacPlatform()) return 'Fn+Space'
+  if (isWindowsPlatform()) return 'RightAlt+Space'
   return 'Ctrl+.'
 }
 
 function defaultTranslateHotkey(): string | null {
   if (isMacPlatform()) return 'Fn+LeftShift'
+  if (isWindowsPlatform()) return 'RightAlt+LeftShift'
   return 'Ctrl+Shift+/'
 }
 
@@ -809,6 +844,7 @@ const defaultConfig: AppConfig = {
   paste_shortcut: 'ctrlV',
   windows_sendinput_newline_mode: 'enter',
   streaming_insert_enabled: false,
+  dictation_live_text: true,
   selected_text_enabled: false,
   theme: 'system',
   auto_start: true,
@@ -887,6 +923,25 @@ export const useAppStore = create<AppState>((set) => ({
 
   updateStatus: null,
   setUpdateStatus: (updateStatus) => set({ updateStatus }),
+  updateJob: { busy: null, progress: null, failed: false },
+  setUpdateJob: (job) => set((state) => ({ updateJob: { ...state.updateJob, ...job } })),
+  localModelProgress: {},
+  setLocalModelProgress: (progress) =>
+    set((state) => ({
+      localModelProgress: { ...state.localModelProgress, [progress.model_id]: progress },
+    })),
+  forgetLocalModelProgress: (modelId) =>
+    set((state) => {
+      const { [modelId]: _gone, ...rest } = state.localModelProgress
+      return { localModelProgress: rest }
+    }),
+  localModelAsked: null,
+  askLocalModel: (model) =>
+    set((state) => ({
+      localModelAsked: model
+        ? { model, provider: state.config.stt_provider, local: state.config.stt_local_model }
+        : null,
+    })),
   onboardingStep: 0,
   setOnboardingStep: (onboardingStep) => set({ onboardingStep }),
 
@@ -925,6 +980,8 @@ export const useAppStore = create<AppState>((set) => ({
   translationTargetMenuOpen: false,
   setTranslationTargetMenuOpen: (translationTargetMenuOpen) => set({ translationTargetMenuOpen }),
 
+  capsuleDone: false,
+  setCapsuleDone: (capsuleDone) => set({ capsuleDone }),
   resetRecording: () =>
     set({
       audioVolume: 0,

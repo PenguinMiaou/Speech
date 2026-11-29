@@ -78,6 +78,19 @@ export interface MeetingState {
   /** The meeting being put right in steps: which one, how far, since when, and whether
    * who said what is checked after the words. */
   tidying: { id: string; fraction: number; since: number; steps: number } | null
+  /** Meetings whose tidy-up waits for the one going on, in the order asked. */
+  tidyWaiting: string[]
+  /** The files to be turned into text after the one in hand, each with the settings it was
+   * given with: the page may be left and shown anew before its turn. */
+  fileQueue: { path: string; options: TranscribeOptions }[]
+  /** Set while several files are worked through, and once one of them has failed. */
+  fileRun: { running: boolean; failed: boolean }
+  /** How far the models for telling speakers apart and for timing words have come down;
+   * null while they are not being downloaded. */
+  modelDownload: { speakers: number | null; times: number | null }
+  /** What is looked for in the past meetings, a question of them all being answered, and
+   * the answer; kept while the page is left. */
+  listAsk: { query: string; asking: boolean; answer: string | null }
   /** The text of a meeting as it was before it was put right, to show what changed and
    * to go back to. */
   /** The meeting as it was before it was put right: its text, that text cut into the
@@ -148,8 +161,8 @@ export interface MeetingState {
   translatingAt: number | null
   /** The title the app gave, with the meeting it gave it to; a title the user typed differs. */
   titleFrom: string
-  /** True while the speakers are told again from the whole sound. */
-  sorting: boolean
+  /** The meeting whose words are heard again from the whole sound, while that goes on. */
+  sorting: string | null
   /** How much each speaker said into the microphone and how much came from the computer. */
   sides: Sides
   /** The speaker taken to be the user, who was given the name for that. */
@@ -167,6 +180,11 @@ export const initialMeeting: MeetingState = {
   soFar: '',
   workingSince: null,
   tidying: null,
+  tidyWaiting: [],
+  fileQueue: [],
+  fileRun: { running: false, failed: false },
+  modelDownload: { speakers: null, times: null },
+  listAsk: { query: '', asking: false, answer: null },
   unpolished: null,
   terms: null,
   namesFound: null,
@@ -196,7 +214,7 @@ export const initialMeeting: MeetingState = {
   translating: '',
   translatingAt: null,
   titleFrom: '',
-  sorting: false,
+  sorting: null,
   sides: {},
   me: null,
   times: [],
@@ -316,7 +334,7 @@ export function timeWords(speakerLabel: string): Promise<void> {
   if (!id || !state.recorded || !state.kept || !text) return Promise.resolve()
   const spans = spansOf(text, speakerLabel, state.times, state.duration)
   if (spans.length === 0) return Promise.resolve()
-  useMeetingStore.setState({ sorting: true })
+  useMeetingStore.setState({ sorting: id })
   return Promise.resolve(meetingWordTimes(id, spans))
     .then((found) => {
       const now = useMeetingStore.getState()
@@ -326,7 +344,9 @@ export function timeWords(speakerLabel: string): Promise<void> {
       return persistMeeting(speakerLabel)
     })
     .catch(() => {})
-    .finally(() => useMeetingStore.setState({ sorting: false }))
+    .finally(() => {
+      if (useMeetingStore.getState().sorting === id) useMeetingStore.setState({ sorting: null })
+    })
 }
 
 /** Whether minutes are written in full rather than brief, as the user last chose. */
@@ -774,7 +794,13 @@ export function tidyMeeting(speakerLabel: string, source?: string): Promise<void
   const state = useMeetingStore.getState()
   const text = source ?? state.text
   const id = state.id
-  if (!text?.trim() || !id || state.tidying || state.making) return Promise.resolve()
+  if (!text?.trim() || !id || state.making) return Promise.resolve()
+  if (state.tidying) {
+    // Another meeting is being tidied up: this one waits its turn.
+    if (state.tidying.id === id || state.tidyWaiting.includes(id)) return Promise.resolve()
+    useMeetingStore.setState({ tidyWaiting: [...state.tidyWaiting, id] })
+    return new Promise((done) => tidyQueue.push({ id, speakerLabel, done }))
+  }
   const run = tidying(speakerLabel, text, id, state)
   tidyingNow = run
   return run
@@ -783,12 +809,59 @@ export function tidyMeeting(speakerLabel: string, source?: string): Promise<void
 /** The tidy-up going on, for minutes asked for meanwhile to wait on. */
 let tidyingNow: Promise<void> = Promise.resolve()
 
-function tidying(
-  speakerLabel: string,
-  text: string,
-  id: string,
-  state: MeetingState,
-): Promise<void> {
+/** The tidy-ups that wait for the one going on. */
+const tidyQueue: { id: string; speakerLabel: string; done: () => void }[] = []
+
+/** Begins the tidy-up that waited longest, of the meeting as it now stands: the open one
+ * as shown, any other as kept. */
+function nextTidy(): void {
+  // Minutes being written read the progress of the tidy-up they wait on: the next one
+  // begins once they are done.
+  const state = useMeetingStore.getState()
+  if (state.making || state.tidying) return
+  const next = tidyQueue.shift()
+  if (!next) return
+  useMeetingStore.setState(({ tidyWaiting }) => ({
+    tidyWaiting: tidyWaiting.filter((id) => id !== next.id),
+  }))
+  const now = useMeetingStore.getState()
+  const begin = (text: string | null | undefined, state: Tidyable | null): void => {
+    const now = useMeetingStore.getState()
+    if (now.tidying || now.making) {
+      // Something else began meanwhile: this one waits again, first in line.
+      tidyQueue.unshift(next)
+      useMeetingStore.setState(({ tidyWaiting }) => ({ tidyWaiting: [next.id, ...tidyWaiting] }))
+      return
+    }
+    if (!text?.trim() || !state) {
+      next.done()
+      return nextTidy()
+    }
+    const run = tidying(next.speakerLabel, text, next.id, state)
+    tidyingNow = run
+    void run.then(next.done)
+  }
+  if (now.id === next.id) return begin(now.text, now)
+  void Promise.resolve(meetingGet(next.id))
+    .catch(() => null)
+    .then((kept) =>
+      begin(
+        kept?.transcript,
+        kept && {
+          times: kept.times ?? [],
+          unpolished: kept.unpolished ? { id: kept.id, ...kept.unpolished } : null,
+          startedAt: kept.started_at,
+          people: kept.people ?? [],
+          names: kept.names ?? {},
+        },
+      ),
+    )
+}
+
+/** What a tidy-up needs to know of a meeting besides its text. */
+type Tidyable = Pick<MeetingState, 'times' | 'unpolished' | 'startedAt' | 'people' | 'names'>
+
+function tidying(speakerLabel: string, text: string, id: string, state: Tidyable): Promise<void> {
   const told = speakersOf(text, speakerLabel).some((speaker) => speaker !== null)
   useMeetingStore.setState({
     tidying: { id, fraction: 0, since: Date.now(), steps: told ? 2 : 1 },
@@ -835,7 +908,10 @@ function tidying(
       if (useMeetingStore.getState().id === id) useMeetingStore.setState({ error })
       else toast.error(i18n.t(error))
     })
-    .finally(() => useMeetingStore.setState({ tidying: null }))
+    .finally(() => {
+      useMeetingStore.setState({ tidying: null })
+      nextTidy()
+    })
 }
 
 /** Makes minutes of a kept meeting in one go, a step at a time: the kept sound written
@@ -871,14 +947,31 @@ export function makeMinutes(
     useMeetingStore.setState(({ making }) =>
       making ? { making: { ...making, at: making.steps.indexOf(step), within: 0 } } : {},
     )
-  /** Keeps what a step made, and shows it where the meeting is open. */
-  const keep = (step: MeetingRecord, shown: Partial<MeetingState>) => {
+  /** Says what went wrong in the meeting where it is open, and wherever the user is
+   * otherwise. */
+  const tell = (error: string) => {
+    if (useMeetingStore.getState().id === id) useMeetingStore.setState({ error })
+    else toast.error(i18n.t(error))
+  }
+  /** Keeps what a step made, and shows it where the meeting is open. Only what the step
+   * made is changed: what the user changed in the meeting meanwhile, such as its notes or
+   * title, stays. */
+  const keep = async (
+    made: Partial<MeetingRecord>,
+    shown: Partial<MeetingState>,
+    before: MeetingRecord,
+  ) => {
+    const latest = (await Promise.resolve(meetingGet(id)).catch(() => null)) ?? before
     const open = useMeetingStore.getState()
     // Questions asked of the open meeting while this runs are kept too.
-    const record =
-      open.id === id ? { ...step, answers: open.answers, overview: open.overview } : step
+    const record = {
+      ...latest,
+      ...made,
+      ...(open.id === id ? { answers: open.answers, overview: open.overview } : {}),
+    }
     if (open.id === id) useMeetingStore.setState(shown)
-    return Promise.resolve(meetingSave(record)).then(() => record)
+    await meetingSave(record)
+    return record
   }
   return (waiting ? tidyingNow : Promise.resolve())
     .then(() => meetingGet(id))
@@ -898,8 +991,9 @@ export function makeMinutes(
         }
         if (text.trim()) {
           record = await keep(
-            { ...record, transcript: text, times: [] },
+            { transcript: text, times: [], unpolished: undefined },
             { text, times: [], unpolished: null },
+            record,
           )
         }
       }
@@ -943,18 +1037,18 @@ export function makeMinutes(
       ).catch((): Tidied => {
         // The minutes are still written from the words as heard, and the user is told
         // that the text was not tidied up.
-        useMeetingStore.setState({ error: 'meeting.polishFailed' })
+        tell('meeting.polishFailed')
         return { text: heard, times: timed }
       })
       const better = right.text
       if (better !== heard) {
+        const unpolished = unpolishedOf(id, firstHeard(heard, record.unpolished), timed, right)
+        const { id: _, ...kept } = unpolished
+        // The words as heard are kept with it, for what was changed to be compared.
         record = await keep(
-          { ...record, transcript: better, times: right.times },
-          {
-            text: better,
-            times: right.times,
-            unpolished: unpolishedOf(id, firstHeard(heard, record.unpolished), timed, right),
-          },
+          { transcript: better, times: right.times, unpolished: kept },
+          { text: better, times: right.times, unpolished },
+          record,
         )
       }
       void findSpeakerNames(id, better, speakerLabel, record.names ?? {})
@@ -967,16 +1061,19 @@ export function makeMinutes(
           minutesFull(),
           minutesLanguage(),
         )) ?? ''
-      await keep({ ...record, minutes }, { minutes })
+      await keep({ minutes }, { minutes }, record)
     })
     .catch((reason) =>
-      useMeetingStore.setState({
-        error: String(reason).includes('llm_not_configured')
+      tell(
+        String(reason).includes('llm_not_configured')
           ? 'meeting.error.llm_not_configured'
           : 'meeting.error.minutes',
-      }),
+      ),
     )
-    .finally(() => useMeetingStore.setState({ making: null }))
+    .finally(() => {
+      useMeetingStore.setState({ making: null })
+      nextTidy()
+    })
 }
 
 // The notes of a running recording are kept from moment to moment, so that a recording

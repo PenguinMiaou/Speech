@@ -36,6 +36,15 @@ export function AdvancedExtras({ part }: { part?: 'output' | 'history' }) {
           label={t('settings.streamingInsert')}
         />
       )}
+      {output && (
+        <div title={t('settings.dictationLiveTextHint')}>
+          <Toggle
+            checked={config.dictation_live_text}
+            onChange={(checked) => updateConfig({ dictation_live_text: checked })}
+            label={t('settings.dictationLiveText')}
+          />
+        </div>
+      )}
       {output && pasting && (
         <Toggle
           checked={config.restore_clipboard_after_paste}

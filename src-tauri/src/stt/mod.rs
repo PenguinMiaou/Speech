@@ -5,6 +5,7 @@ pub mod batch;
 pub mod capabilities;
 pub mod config;
 pub mod deepgram;
+pub mod live;
 pub mod local_qwen3;
 pub mod volcengine;
 pub mod whisper_compat;
@@ -29,6 +30,9 @@ pub struct SttConfig {
     pub vocabulary: Vec<String>,
     /// Text dictated just before, for engines that accept context.
     pub prompt: Option<String>,
+    /// Whether an engine that recognizes only once the recording ends should guess at the
+    /// words while it goes on, for them to be shown.
+    pub live_text: bool,
 }
 
 impl Default for SttConfig {
@@ -43,6 +47,7 @@ impl Default for SttConfig {
             provider_region: None,
             vocabulary: Vec::new(),
             prompt: None,
+            live_text: false,
         }
     }
 }

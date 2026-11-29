@@ -32,6 +32,7 @@ async fn check_volcengine_doubao_connection(
         provider_region: None,
         vocabulary: Vec::new(),
         prompt: None,
+        live_text: false,
     };
     provider.connect(&config).await.map_err(|e| e.to_string())?;
     let _ = provider.disconnect().await;
@@ -53,6 +54,7 @@ async fn check_aliyun_qwen3_connection(
         provider_region: region,
         vocabulary: Vec::new(),
         prompt: None,
+        live_text: false,
     };
     provider
         .connect(&config)

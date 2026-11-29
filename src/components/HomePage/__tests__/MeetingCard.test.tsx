@@ -279,6 +279,46 @@ describe('MeetingCard', () => {
     expect(saved).toEqual(expect.arrayContaining(['first text', 'second text']))
   })
 
+  it('goes on with the files that wait after the page was left and shown again', async () => {
+    const done: ((text: string) => void)[] = []
+    vi.mocked(tauri.transcribeFile).mockReset()
+    vi.mocked(tauri.transcribeFile).mockImplementation(
+      () => new Promise<string>((resolve) => done.push(resolve)),
+    )
+    await ready()
+    act(() => drop(['/tmp/one.mp3', '/tmp/two.mp3']))
+    cleanup()
+    await ready()
+    // The file that waits is still shown, and one given now waits behind it.
+    expect(screen.getByLabelText('meeting.waiting').textContent).toBe('1')
+    act(() => drop(['/tmp/three.mp3']))
+    expect(screen.getByLabelText('meeting.waiting').textContent).toBe('2')
+    await act(async () => done[0]('first text'))
+    await waitFor(() => expect(tauri.transcribeFile).toHaveBeenCalledTimes(2))
+    await act(async () => done[1]('second text'))
+    await waitFor(() => expect(tauri.transcribeFile).toHaveBeenCalledTimes(3))
+    expect(vi.mocked(tauri.transcribeFile).mock.calls.map(([path]) => path)).toEqual([
+      '/tmp/one.mp3',
+      '/tmp/two.mp3',
+      '/tmp/three.mp3',
+    ])
+    await act(async () => done[2]('third text'))
+    await screen.findByText('third text')
+  })
+
+  it('leaves no files waiting when minutes write a meeting out anew', async () => {
+    await ready()
+    act(() =>
+      useMeetingStore.setState({
+        making: { id: 'm-1', steps: ['text', 'minutes'], at: 0, within: 0, since: Date.now() },
+      }),
+    )
+    act(() => drop(['/tmp/one.mp3', '/tmp/two.mp3']))
+    expect(toast.error).toHaveBeenCalledWith('meeting.waitTranscribing')
+    expect(tauri.transcribeFile).not.toHaveBeenCalled()
+    expect(useMeetingStore.getState().fileQueue).toEqual([])
+  })
+
   it('goes on with the next file when one cannot be turned into text, and says so', async () => {
     vi.mocked(tauri.transcribeFile).mockReset()
     vi.mocked(tauri.transcribeFile)
@@ -1290,6 +1330,34 @@ describe('MeetingCard', () => {
     expect(toggle.getAttribute('aria-checked')).toBe('true')
   })
 
+  it('still shows the speaker models downloading after the page was left, and turns them on when done', async () => {
+    let finish: () => void = () => {}
+    vi.mocked(tauri.installSpeakerModels).mockReturnValue(
+      new Promise((resolve) => (finish = resolve)),
+    )
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: 'meeting.options' }))
+    fireEvent.click(screen.getByRole('switch', { name: 'meeting.speakers' }))
+    cleanup()
+    vi.mocked(tauri.speakerModelsStatus).mockResolvedValue({
+      installed: false,
+      downloading: true,
+      total_bytes: 34_000_000,
+    })
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: 'meeting.options' }))
+    expect(screen.getByText(/meeting.downloadingSpeakers/)).toBeTruthy()
+    installed(true)
+    await act(async () => finish())
+    await waitFor(() =>
+      expect(
+        screen.getByRole('switch', { name: 'meeting.speakers' }).getAttribute('aria-checked'),
+      ).toBe('true'),
+    )
+    expect(screen.queryByText(/meeting.downloadingSpeakers/)).toBeNull()
+    expect(tauri.installSpeakerModels).toHaveBeenCalledTimes(1)
+  })
+
   it('shows what is said while the meeting is recorded, by speaker', async () => {
     installed(true)
     window.localStorage.setItem('meeting.speakers', '1')
@@ -1575,6 +1643,30 @@ describe('MeetingCard', () => {
     expect(tauri.meetingsAsk).toHaveBeenCalledWith('who hires?')
   })
 
+  it('keeps a question of the past meetings and its answer when the page is left meanwhile', async () => {
+    vi.mocked(tauri.meetingsList).mockResolvedValue([
+      { id: 'm-1', started_at: 1_700_000_000_000, preview: 'budget talk', has_minutes: false },
+    ])
+    vi.mocked(tauri.meetingsSearch).mockResolvedValue([])
+    let answer: (said: string) => void = () => {}
+    vi.mocked(tauri.meetingsAsk).mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    await ready()
+    await screen.findByText('budget talk')
+    fireEvent.change(screen.getByLabelText('meeting.search'), { target: { value: 'who hires?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'meeting.askAll' }))
+    cleanup()
+    await ready()
+    await screen.findByText('budget talk')
+    expect(screen.getByLabelText('meeting.search')).toHaveProperty('value', 'who hires?')
+    expect(screen.getByRole('button', { name: 'meeting.askAll' })).toHaveAttribute(
+      'aria-busy',
+      'true',
+    )
+    await act(async () => answer('Ann, in Weekly'))
+    expect(await screen.findByText('Ann, in Weekly')).toBeTruthy()
+    expect(tauri.meetingsAsk).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps what a meeting said before it was tidied, so that a past meeting can still be compared and put back', async () => {
     vi.mocked(tauri.transcribeFile).mockResolvedValue('we use tori')
     vi.mocked(tauri.meetingPolish).mockResolvedValue(['We use Tauri.'])
@@ -1746,12 +1838,34 @@ describe('MeetingCard', () => {
       fireEvent.click(screen.getByRole('tab', { name: 'meeting.tabMinutes' }))
       fireEvent.click(screen.getByRole('button', { name: 'meeting.minutes' }))
       await screen.findByRole('button', { name: 'meeting.minutesAfterPolish' })
+      expect(screen.getByRole('progressbar', { name: 'meeting.minutes' })).toBeTruthy()
       expect(tauri.meetingMinutes).not.toHaveBeenCalled()
       await act(async () => answer(['We use Tauri.', 'OK.']))
       await waitFor(() => expect(saved.minutes).toBe('the minutes'))
       expect(vi.mocked(tauri.meetingMinutes).mock.calls[0][0]).toContain('We use Tauri.')
       // The words were tidied up once, not again for the minutes.
       expect(tauri.meetingPolish).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps what it changed to compare after minutes are written of it', async () => {
+      vi.mocked(tauri.meetingMinutes).mockResolvedValue('the minutes')
+      await begin()
+      await act(async () => answer(['We use Tauri.', 'OK.']))
+      await waitFor(polished)
+      fireEvent.click(screen.getByRole('tab', { name: 'meeting.tabMinutes' }))
+      fireEvent.click(screen.getByRole('button', { name: 'meeting.minutes' }))
+      await waitFor(() => expect(saved.minutes).toBe('the minutes'))
+      expect(saved.unpolished?.text).toBe(kept.transcript)
+      const gone = () => [...document.querySelectorAll('del')].map((each) => each.textContent)
+      fireEvent.click(screen.getByRole('tab', { name: 'meeting.tabText' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'meeting.compare' }))
+      expect(gone()).toContain('tori')
+      fireEvent.click(screen.getByRole('button', { name: 'meeting.compare' }))
+      fireEvent.click(screen.getByRole('button', { name: 'meeting.all' }))
+      fireEvent.click(await screen.findByText('tori talk'))
+      await screen.findByText(/We use Tauri\./)
+      fireEvent.click(await screen.findByRole('button', { name: 'meeting.compare' }))
+      expect(gone()).toContain('tori')
     })
 
     it('asks before tidying up again what was tidied up already', async () => {
@@ -1766,6 +1880,92 @@ describe('MeetingCard', () => {
       fireEvent.click(screen.getByRole('button', { name: 'meeting.polish' }))
       fireEvent.click(screen.getByRole('button', { name: 'meeting.polishAgainYes' }))
       await waitFor(() => expect(tauri.meetingPolish).toHaveBeenCalledTimes(2))
+    })
+
+    const other = {
+      id: 'm-2',
+      started_at: 1_700_000_100_000,
+      transcript: 'meeting.speakerLabel 1  00:00\nwe ship fryday',
+      notes: '',
+      minutes: '',
+      names: {},
+    }
+    /** Begins tidying up the first meeting, with a second one kept as `second`. */
+    const beginWith = async (second: tauri.MeetingRecord) => {
+      const records: Record<string, tauri.MeetingRecord> = { 'm-1': { ...kept }, 'm-2': second }
+      vi.mocked(tauri.meetingsList).mockResolvedValue([
+        { id: 'm-1', started_at: kept.started_at, preview: 'tori talk', has_minutes: false },
+        { id: 'm-2', started_at: other.started_at, preview: 'ship talk', has_minutes: false },
+      ])
+      vi.mocked(tauri.meetingGet).mockImplementation((id) => Promise.resolve(records[id]))
+      vi.mocked(tauri.meetingSave).mockImplementation(async (meeting) => {
+        records[meeting.id] = meeting
+      })
+      vi.mocked(tauri.meetingPolish).mockReset()
+      vi.mocked(tauri.meetingSpeakersCheck).mockReset()
+      vi.mocked(tauri.meetingPolish)
+        .mockReturnValueOnce(new Promise((done) => (answer = done)))
+        .mockResolvedValue(['We ship Friday.'])
+      await ready()
+      fireEvent.click(await screen.findByText('tori talk'))
+      fireEvent.click(await screen.findByRole('button', { name: 'meeting.polish' }))
+      await waitFor(() => expect(tauri.meetingPolish).toHaveBeenCalled())
+      fireEvent.click(screen.getByRole('button', { name: 'meeting.all' }))
+      fireEvent.click(await screen.findByText('ship talk'))
+      await screen.findByText(/fryday|Friday/)
+      return records
+    }
+
+    it('leaves another meeting its compare while it goes on', async () => {
+      await beginWith({
+        ...other,
+        transcript: 'meeting.speakerLabel 1  00:00\nWe ship Friday.',
+        unpolished: { text: other.transcript },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'meeting.compare' }))
+      expect([...document.querySelectorAll('del')].map((gone) => gone.textContent)).toContain(
+        'fryday',
+      )
+    })
+
+    it('lets another meeting wait its turn, says so, and tidies it up after', async () => {
+      const records = await beginWith({ ...other })
+      fireEvent.click(screen.getByRole('button', { name: 'meeting.polish' }))
+      // The meeting open says it waits, and so does the list.
+      expect(screen.getByRole('button', { name: 'meeting.polishQueued' })).toHaveProperty(
+        'disabled',
+        true,
+      )
+      expect(screen.getByRole('status').textContent).toBe('meeting.polishQueued')
+      fireEvent.click(screen.getByRole('button', { name: 'meeting.all' }))
+      const row = (await screen.findByText('ship talk')).closest('button')!
+      expect(within(row).getByText('meeting.polishQueued')).toBeTruthy()
+      expect(tauri.meetingPolish).toHaveBeenCalledTimes(1)
+      await act(async () => answer(['We use Tauri.', 'OK.']))
+      await waitFor(() => expect(records['m-2'].transcript).toContain('We ship Friday.'))
+      expect(vi.mocked(tauri.meetingPolish).mock.calls[1][0]).toEqual(['we ship fryday'])
+      expect(records['m-1'].transcript).toContain('We use Tauri.')
+      expect(records['m-2'].unpolished?.text).toBe(other.transcript)
+      await waitFor(() => expect(within(row).queryByText('meeting.polishQueued')).toBeNull())
+    })
+
+    it('lets the one waiting its turn wait for minutes being written too', async () => {
+      let written: (minutes: string) => void = () => {}
+      vi.mocked(tauri.meetingMinutes).mockReturnValueOnce(new Promise((done) => (written = done)))
+      const records = await beginWith({ ...other })
+      fireEvent.click(screen.getByRole('button', { name: 'meeting.polish' }))
+      fireEvent.click(screen.getByRole('button', { name: 'meeting.all' }))
+      fireEvent.click(await screen.findByText('tori talk'))
+      fireEvent.click(await screen.findByRole('tab', { name: 'meeting.tabMinutes' }))
+      fireEvent.click(screen.getByRole('button', { name: 'meeting.minutes' }))
+      await screen.findByRole('button', { name: 'meeting.minutesAfterPolish' })
+      await act(async () => answer(['We use Tauri.', 'OK.']))
+      await waitFor(() => expect(tauri.meetingMinutes).toHaveBeenCalled())
+      // The minutes of the first are written before the second is tidied up.
+      expect(tauri.meetingPolish).toHaveBeenCalledTimes(1)
+      await act(async () => written('the minutes'))
+      await waitFor(() => expect(records['m-2'].transcript).toContain('We ship Friday.'))
+      expect(records['m-1'].minutes).toBe('the minutes')
     })
 
     it('says so wherever the user is when it fails meanwhile', async () => {
@@ -1887,7 +2087,24 @@ describe('MeetingCard', () => {
     fireEvent.click(await screen.findByRole('tab', { name: 'meeting.tabMinutes' }))
     fireEvent.click(screen.getByRole('button', { name: 'meeting.minutes' }))
     await waitFor(() => expect(tauri.meetingMinutes).toHaveBeenCalled())
+    // The minutes page shows how far they have got, and so does the overview.
+    expect(screen.getByRole('progressbar', { name: 'meeting.minutes' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: 'meeting.tabOverview' }))
+    expect(screen.getByRole('progressbar', { name: 'meeting.minutes' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: 'meeting.tabMinutes' }))
     fireEvent.click(screen.getByRole('button', { name: 'meeting.all' }))
+    // Opened again meanwhile, it still says they are being written, and cannot be asked again.
+    fireEvent.click(await screen.findByText('budget talk'))
+    fireEvent.click(await screen.findByRole('tab', { name: 'meeting.tabMinutes' }))
+    const writing = screen.getByRole('button', { name: 'meeting.minutesWorking' })
+    expect(writing).toHaveProperty('disabled', true)
+    expect(screen.getByRole('progressbar', { name: 'meeting.minutes' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'meeting.all' }))
+    // A meeting can be recorded while they are written.
+    vi.mocked(tauri.meetingRecordStart).mockResolvedValue()
+    vi.mocked(tauri.meetingRecordLevel).mockResolvedValue({ seconds: 1, volume: 0, waiting: 0 })
+    fireEvent.click(screen.getByRole('button', { name: 'meeting.record' }))
+    await waitFor(() => expect(tauri.meetingRecordStart).toHaveBeenCalled())
     await act(async () => answer('the minutes'))
     await waitFor(() => expect(saved.minutes).toBe('the minutes'))
     expect(saved.transcript).toBe('00:00\nthe budget')
@@ -1971,6 +2188,60 @@ describe('MeetingCard', () => {
       { question: 'when?', answer: 'on Friday', at: expect.any(Number) },
       { question: 'earlier?', answer: 'yes', at: 1 },
     ])
+  })
+
+  it('keeps a late answer with the meeting it was asked of, not the one opened since', async () => {
+    const records: Record<string, tauri.MeetingRecord> = {
+      'm-1': {
+        id: 'm-1',
+        started_at: 1_700_000_000_000,
+        transcript: 'meeting.speakerLabel 1  00:00\nthe budget',
+        notes: '',
+        minutes: '',
+        names: {},
+        answers: [{ question: 'earlier?', answer: 'yes', at: 1 }],
+      },
+      'm-2': {
+        id: 'm-2',
+        started_at: 1_700_000_100_000,
+        transcript: '00:00\nthe garden',
+        notes: '',
+        minutes: '',
+        names: {},
+        answers: [{ question: 'roses?', answer: 'red', at: 2 }],
+      },
+    }
+    vi.mocked(tauri.meetingsList).mockResolvedValue([
+      { id: 'm-1', started_at: 1_700_000_000_000, preview: 'budget talk', has_minutes: false },
+      { id: 'm-2', started_at: 1_700_000_100_000, preview: 'garden talk', has_minutes: false },
+    ])
+    vi.mocked(tauri.meetingGet).mockImplementation(async (id) => ({ ...records[id] }))
+    vi.mocked(tauri.meetingSave).mockImplementation(async (meeting) => {
+      records[meeting.id] = meeting
+    })
+    let answer: (text: string) => void = () => {}
+    vi.mocked(tauri.meetingAsk).mockReturnValueOnce(new Promise((done) => (answer = done)))
+    await ready()
+    fireEvent.click(await screen.findByText('budget talk'))
+    fireEvent.click(await screen.findByRole('tab', { name: 'meeting.tabMinutes' }))
+    fireEvent.change(screen.getByLabelText('meeting.ask'), { target: { value: 'when?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'meeting.askButton' }))
+    fireEvent.click(screen.getByRole('button', { name: 'meeting.all' }))
+    fireEvent.click(await screen.findByText('garden talk'))
+    await screen.findByText(/the garden/)
+    // Another answer kept with it meanwhile stays too.
+    records['m-1'].answers = [
+      { question: 'meanwhile?', answer: 'no', at: 3 },
+      ...(records['m-1'].answers ?? []),
+    ]
+    await act(async () => answer('on Friday'))
+    await waitFor(() => expect(records['m-1'].answers?.[0]?.question).toBe('when?'))
+    expect(records['m-1'].answers?.map((each) => each.question)).toEqual([
+      'when?',
+      'meanwhile?',
+      'earlier?',
+    ])
+    expect(records['m-2'].answers).toEqual([{ question: 'roses?', answer: 'red', at: 2 }])
   })
 
   it('hands the notes taken during the meeting to the minutes', async () => {
@@ -2146,6 +2417,36 @@ describe('MeetingCard', () => {
     fireEvent.click(screen.getByRole('option', { name: 'Qwen3 1.7B F16' }))
     act(() => drop(['/tmp/a.mp3']))
     expect(vi.mocked(tauri.transcribeFile).mock.calls[0][1]?.modelId).toBe('qwen3-asr-1.7b-f16')
+  })
+
+  it('writes out a file that waited with the model picked for it, after the page was shown again', async () => {
+    const model = (id: string) => ({
+      id,
+      size_bytes: 1,
+      recommended: false,
+      installed: true,
+      installing: false,
+      partial_bytes: 0,
+    })
+    vi.mocked(tauri.listLocalModels).mockResolvedValue([
+      model('qwen3-asr-1.7b-q8'),
+      model('qwen3-asr-1.7b-f16'),
+    ])
+    const done: ((text: string) => void)[] = []
+    vi.mocked(tauri.transcribeFile).mockReset()
+    vi.mocked(tauri.transcribeFile).mockImplementation(
+      () => new Promise<string>((resolve) => done.push(resolve)),
+    )
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: 'meeting.options' }))
+    fireEvent.click(await screen.findByRole('combobox', { name: 'meeting.model' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Qwen3 1.7B F16' }))
+    act(() => drop(['/tmp/a.mp3', '/tmp/b.mp3']))
+    cleanup()
+    await ready()
+    await act(async () => done[0]('first'))
+    await waitFor(() => expect(tauri.transcribeFile).toHaveBeenCalledTimes(2))
+    expect(vi.mocked(tauri.transcribeFile).mock.calls[1][1]?.modelId).toBe('qwen3-asr-1.7b-f16')
   })
 })
 

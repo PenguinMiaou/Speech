@@ -21,6 +21,9 @@ pub struct LocalQwen3Provider {
     prompt: Option<String>,
     /// The recording being reduced to the user's own voice, when that is switched on.
     isolation: Option<crate::voice_isolation::Session>,
+    /// The words guessed at while the recording goes on, to be shown.
+    live: Option<super::live::Live>,
+    shown: Option<tokio::sync::mpsc::UnboundedReceiver<String>>,
 }
 
 /// How long recognition waits for isolation to finish after the recording ends. It runs
@@ -59,6 +62,7 @@ impl SttProvider for LocalQwen3Provider {
             .ok_or_else(|| to_app_error(LocalSttError::ModelMissing))?;
         // Warm up in the background so recording starts immediately.
         let own_voice = crate::own_voice::ready();
+        let model_path = path.clone();
         if let Some(supervisor) = local_stt::global() {
             let own_voice = own_voice.clone();
             tokio::task::spawn_blocking(move || {
@@ -83,6 +87,25 @@ impl SttProvider for LocalQwen3Provider {
         };
         self.vocabulary = config.vocabulary.clone();
         self.prompt = config.prompt.clone();
+        // Guessing shares the one recognizer: not while it also reduces the recording to the
+        // user's voice, which must keep up with it.
+        self.live = None;
+        self.shown = None;
+        if let (true, true, None, Some(supervisor)) = (
+            config.live_text,
+            super::live::fast_enough(),
+            &self.isolation,
+            local_stt::global(),
+        ) {
+            let (show, shown) = tokio::sync::mpsc::unbounded_channel();
+            self.live = Some(super::live::Live::start(
+                supervisor,
+                model_path,
+                self.vocabulary.clone(),
+                show,
+            ));
+            self.shown = Some(shown);
+        }
         Ok(())
     }
 
@@ -93,6 +116,9 @@ impl SttProvider for LocalQwen3Provider {
             ));
         }
         self.audio.extend_from_slice(chunk);
+        if let Some(live) = &self.live {
+            live.feed(chunk);
+        }
         if let Some(isolation) = &self.isolation {
             isolation.feed(i16_le_to_f32(chunk));
         }
@@ -100,10 +126,29 @@ impl SttProvider for LocalQwen3Provider {
     }
 
     async fn recv_transcript(&mut self) -> Result<Option<TranscriptEvent>, AppError> {
+        // Only guesses to show: the words kept come from the whole recording at the end.
+        if let Some(shown) = &mut self.shown {
+            if let Some(text) = shown.recv().await {
+                return Ok(Some(TranscriptEvent::Partial { text }));
+            }
+            self.shown = None;
+        }
         std::future::pending().await
     }
 
     async fn disconnect(&mut self) -> Result<Option<String>, AppError> {
+        self.shown = None;
+        if let Some(live) = self.live.take() {
+            let started = std::time::Instant::now();
+            let _ = tokio::task::spawn_blocking(move || live.finish()).await;
+            let waited = started.elapsed().as_millis();
+            if waited > 300 {
+                crate::applog::note(
+                    "stt",
+                    &format!("the end waited {waited} ms for words being shown"),
+                );
+            }
+        }
         if self.audio.is_empty() {
             return Ok(None);
         }

@@ -776,6 +776,11 @@ pub fn builtin_profile_definitions() -> Vec<ProfileDefinition> {
                 "wezterm-gui",
                 "wezterm-gui.exe",
                 "windowsterminal.exe",
+                "openconsole.exe",
+                "conhost.exe",
+                "cmd.exe",
+                "powershell.exe",
+                "pwsh.exe",
             ],
         ),
         extended(

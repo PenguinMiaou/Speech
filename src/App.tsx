@@ -49,7 +49,7 @@ const MeetingOffer = lazy(() =>
 )
 
 function CapsuleApp() {
-  useTauriEvents()
+  useTauriEvents({ history: false })
   useTheme()
 
   const setConfig = useAppStore((s) => s.setConfig)

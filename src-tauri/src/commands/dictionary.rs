@@ -146,6 +146,18 @@ pub async fn set_correction_rule_enabled(
 }
 
 #[tauri::command]
+pub async fn set_correction_rule_direct(
+    state: tauri::State<'_, storage::DictionaryStore>,
+    id: i64,
+    direct: bool,
+) -> Result<(), String> {
+    state
+        .set_correction_direct(id, direct)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn update_correction_rule(
     state: tauri::State<'_, storage::DictionaryStore>,
     id: i64,

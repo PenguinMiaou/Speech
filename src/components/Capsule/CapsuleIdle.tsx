@@ -12,18 +12,9 @@ export function CapsuleIdle() {
       transition={spring.smooth}
     >
       {/* Subtle breathing wrapper */}
-      <motion.div
-        animate={
-          reduced
-            ? undefined
-            : {
-                scale: [1, 1.02, 1],
-              }
-        }
-        transition={{ repeat: Infinity, duration: 3, ease: 'easeInOut' }}
-      >
+      <div className="capsule-breathe">
         <CapsuleLogo size={18} className="drop-shadow-sm" />
-      </motion.div>
+      </div>
     </motion.div>
   )
 }

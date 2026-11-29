@@ -104,6 +104,7 @@ export function MeetingOffer() {
         type="button"
         onClick={() => answer(false)}
         aria-label={t('meeting.offerIgnore')}
+        title={t('meeting.offerIgnore')}
         className="self-start mt-3 rounded-sm p-1 text-text-tertiary hover:bg-bg-secondary hover:text-text-primary"
       >
         <X size={15} />

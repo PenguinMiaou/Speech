@@ -53,6 +53,7 @@ export function WhatsNew() {
           <button
             type="button"
             aria-label={t('common.close')}
+            title={t('common.close')}
             onClick={close}
             className="grid h-7 w-7 place-items-center rounded-md border-none bg-transparent text-text-tertiary hover:bg-bg-hover hover:text-text-primary"
           >

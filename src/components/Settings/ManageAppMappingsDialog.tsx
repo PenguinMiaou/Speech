@@ -104,6 +104,7 @@ export function ManageAppMappingsDialog({
             onClick={onCancel}
             disabled={Boolean(busyId)}
             aria-label={t('settings.mappingCancel')}
+            title={t('settings.mappingCancel')}
             className="grid h-7 w-7 place-items-center rounded-md border-none bg-transparent text-text-tertiary hover:bg-bg-hover hover:text-text-primary disabled:opacity-40"
           >
             <X size={15} />
@@ -133,6 +134,7 @@ export function ManageAppMappingsDialog({
                   role="switch"
                   aria-checked={mapping.enabled}
                   aria-label={t('settings.mappingEnabled')}
+                  title={t('settings.mappingEnabled')}
                   disabled={busyId === mapping.id}
                   onClick={() => void setEnabled(mapping)}
                   className={`relative h-5 w-9 flex-none rounded-full border-none transition-colors disabled:opacity-40 ${

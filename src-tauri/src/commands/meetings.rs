@@ -1,9 +1,11 @@
 use crate::meetings::{Meeting, Summary};
 
-/// Past meetings, the newest first.
+/// Past meetings, the newest first. Read off the window's thread: each meeting's file is read.
 #[tauri::command]
-pub fn meetings_list() -> Vec<Summary> {
-    crate::meetings::list()
+pub async fn meetings_list() -> Vec<Summary> {
+    tokio::task::spawn_blocking(crate::meetings::list)
+        .await
+        .unwrap_or_default()
 }
 
 /// The meetings that hold every word looked for, the newest first.
@@ -15,8 +17,8 @@ pub async fn meetings_search(query: String) -> Vec<crate::meetings::Found> {
 }
 
 #[tauri::command]
-pub fn meeting_get(id: String) -> Result<Meeting, String> {
-    crate::meetings::get(&id)
+pub async fn meeting_get(id: String) -> Result<Meeting, String> {
+    blocking(move || crate::meetings::get(&id)).await
 }
 
 /// Saves a meeting, replacing the one with the same id.
@@ -139,11 +141,14 @@ pub fn pack_kept_audio(app: tauri::AppHandle) {
 
 /// Copies the sound of a meeting to a place the user chose.
 #[tauri::command]
-pub fn meeting_audio_save(id: String, path: String) -> Result<(), String> {
-    let kept = crate::meetings::audio(&id).ok_or("no_recording")?;
-    std::fs::copy(kept, path)
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+pub async fn meeting_audio_save(id: String, path: String) -> Result<(), String> {
+    blocking(move || {
+        let kept = crate::meetings::audio(&id).ok_or("no_recording")?;
+        std::fs::copy(kept, path)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// Cuts the sound of a meeting off at `end_ms` from its start.

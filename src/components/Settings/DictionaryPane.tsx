@@ -26,6 +26,7 @@ import {
   previewDictionaryImport,
   removeCorrectionRule,
   removeDictionaryEntry,
+  setCorrectionRuleDirect,
   setCorrectionRuleEnabled,
   updateCorrectionRule,
   updateDictionaryEntry,
@@ -185,6 +186,16 @@ export function DictionaryPane() {
     } catch (error) {
       console.error('Failed to remove correction rule:', error)
       toast.error(t('dictionary.failedToRemoveCorrection'))
+    }
+  }
+
+  const handleCorrectionDirect = async (id: number, direct: boolean) => {
+    try {
+      await setCorrectionRuleDirect(id, direct)
+      await refreshDictionary()
+    } catch (error) {
+      console.error('Failed to update correction rule:', error)
+      toast.error(t('dictionary.failedToUpdateCorrection'))
     }
   }
 
@@ -586,7 +597,7 @@ export function DictionaryPane() {
                 ) : (
                   <div
                     key={rule.id}
-                    className="grid grid-cols-[auto_minmax(0,1fr)_64px] items-center gap-3 border-t first:border-t-0 border-border px-3 py-2.5 text-[13px] hover:bg-bg-secondary/50"
+                    className="grid grid-cols-[auto_minmax(0,1fr)_auto_64px] items-center gap-3 border-t first:border-t-0 border-border px-3 py-2.5 text-[13px] hover:bg-bg-secondary/50"
                   >
                     <input
                       type="checkbox"
@@ -601,6 +612,21 @@ export function DictionaryPane() {
                       <p className="truncate text-text-primary">{rule.pattern}</p>
                       <p className="truncate text-[12px] text-text-secondary">{rule.replacement}</p>
                     </div>
+                    <button
+                      type="button"
+                      aria-pressed={rule.direct === true}
+                      onClick={() => void handleCorrectionDirect(rule.id, !rule.direct)}
+                      title={t('dictionary.correctionModeHint')}
+                      className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                        rule.direct
+                          ? 'border-accent text-accent'
+                          : 'border-border text-text-tertiary hover:text-text-primary'
+                      }`}
+                    >
+                      {t(
+                        rule.direct ? 'dictionary.correctionDirect' : 'dictionary.correctionHinted',
+                      )}
+                    </button>
                     <div className="flex justify-end">
                       <button
                         type="button"

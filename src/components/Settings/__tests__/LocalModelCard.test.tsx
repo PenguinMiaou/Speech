@@ -53,7 +53,7 @@ describe('LocalModelCard', () => {
     vi.mocked(tauri.installLocalModel).mockResolvedValue(undefined)
     vi.mocked(tauri.deleteLocalModel).mockResolvedValue(undefined)
     vi.mocked(tauri.updateConfig).mockResolvedValue(undefined)
-    useAppStore.setState({ savedConfig: null })
+    useAppStore.setState({ savedConfig: null, localModelProgress: {}, localModelAsked: null })
     vi.mocked(tauri.onLocalSttProgress).mockImplementation(async (handler) => {
       emit = handler
       return () => {}
@@ -114,6 +114,27 @@ describe('LocalModelCard', () => {
     expect(screen.queryByRole('button', { name: 'localStt.enable' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'localStt.retry' }))
     expect(tauri.installLocalModel).toHaveBeenCalledWith(LARGE)
+  })
+
+  it('still shows a failed check of the model in use after the settings were reopened', async () => {
+    useAppStore.getState().updateConfig({ stt_provider: 'local-qwen3', stt_local_model: LARGE })
+    vi.mocked(tauri.listLocalModels).mockResolvedValue([
+      model(LARGE, { installed: true }),
+      model(SMALL),
+    ])
+    render(<LocalModelCard />)
+    await screen.findByText('localStt.active')
+    act(() => emit(event('failed', { error_code: 'engine' })))
+    cleanup()
+    render(<LocalModelCard />)
+    expect(await screen.findByText('localStt.errorEngine')).toBeTruthy()
+    expect(screen.queryByText('localStt.active')).toBeNull()
+    // Gone once the model is deleted.
+    fireEvent.click(screen.getByRole('button', { name: 'localStt.delete' }))
+    vi.mocked(tauri.listLocalModels).mockResolvedValue([model(LARGE), model(SMALL)])
+    fireEvent.click(screen.getByRole('button', { name: 'localStt.confirmDelete' }))
+    await waitFor(() => expect(screen.queryByText('localStt.errorEngine')).toBeNull())
+    expect(screen.queryByRole('button', { name: 'localStt.retry' })).toBeNull()
   })
 
   it('names the cause of a failed check and shows what the program reported', async () => {

@@ -354,6 +354,7 @@ mod tests {
             provider_region: None,
             vocabulary: Vec::new(),
             prompt: None,
+            live_text: false,
         }
     }
 

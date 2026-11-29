@@ -311,6 +311,11 @@ export async function getSystemDiagnostics(): Promise<SystemDiagnosticsReport> {
   return invoke('get_system_diagnostics')
 }
 
+/** A report to send when something goes wrong: shareable settings, checks and the newest log. */
+export async function diagnosticReport(): Promise<string> {
+  return invoke('diagnostic_report')
+}
+
 export interface SttProviderDiagnosticIssue {
   code: string
   message: string
@@ -616,6 +621,11 @@ export async function removeCorrectionRule(id: number): Promise<void> {
 
 export async function setCorrectionRuleEnabled(id: number, enabled: boolean): Promise<void> {
   return invoke('set_correction_rule_enabled', { id, enabled })
+}
+
+/** Whether a correction is replaced as soon as the words are recognized. */
+export async function setCorrectionRuleDirect(id: number, direct: boolean): Promise<void> {
+  return invoke('set_correction_rule_direct', { id, direct })
 }
 
 export async function updateCorrectionRule(

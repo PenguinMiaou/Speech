@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Scissors, Trash2 } from 'lucide-react'
 import { changes } from '../../lib/word-diff'
 import { formatted, hasFormat, plainOf } from '../../lib/meeting-format'
@@ -93,8 +93,12 @@ export function Transcript({
   cutLabel,
   cutConfirmLabel,
 }: Props) {
-  const lines = transcriptLines(text, speakerLabel)
-  const was = before === undefined ? [] : transcriptLines(before, speakerLabel)
+  // Read again only when the text changes, not as the recording plays.
+  const lines = useMemo(() => transcriptLines(text, speakerLabel), [text, speakerLabel])
+  const was = useMemo(
+    () => (before === undefined ? [] : transcriptLines(before, speakerLabel)),
+    [before, speakerLabel],
+  )
   const earlier = (index: number) => {
     const line = was.length === lines.length ? was[index] : undefined
     return line && 'text' in line ? line.text : undefined

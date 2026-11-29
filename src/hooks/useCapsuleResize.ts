@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { useAppStore, type PipelineState } from '../stores/appStore'
+import { shownWords, useAppStore, type PipelineState } from '../stores/appStore'
 
 interface CapsuleSize {
   width: number
@@ -138,6 +138,7 @@ function getSizeForState(
   hasError: boolean,
   contextMenuOpen: boolean,
   translationTargetMenuOpen = false,
+  live = false,
 ): CapsuleSize {
   if (translationTargetMenuOpen) return { width: 360, height: 180 }
   if (contextMenuOpen) return { width: 220, height: 220 }
@@ -149,6 +150,8 @@ function getSizeForState(
     case 'preparing':
       return { width: 180, height: 36 }
     case 'recording':
+      // Wider, with a line under the controls for the words said so far.
+      return live ? { width: 340, height: 60 } : { width: 200, height: 36 }
     case 'transcribing':
     case 'polishing':
       return { width: 200, height: 36 }
@@ -171,6 +174,10 @@ export function useCapsuleResize() {
   const translationTargetMenuOpen = useAppStore((s) => s.translationTargetMenuOpen)
   const setContextMenuReady = useAppStore((s) => s.setContextMenuReady)
   const capsuleAutoHide = useAppStore((s) => s.config.capsule_auto_hide)
+  // Only whether there are words to show changes the size, not each new word.
+  const live = useAppStore((s) => shownWords(s) !== '')
+  // Done is said for a moment after the text is typed, while the pipeline is at rest.
+  const capsuleDone = useAppStore((s) => s.capsuleDone && s.pipelineState === 'idle')
   const initialized = useRef(false)
   const prevWindowSize = useRef<{ width: number; height: number } | null>(null)
   const effectGeneration = useRef(0)
@@ -183,22 +190,25 @@ export function useCapsuleResize() {
     let cancelled = false
     const isCurrent = () => !cancelled && effectGeneration.current === generation
     const size = getSizeForState(
-      pipelineState,
+      capsuleDone ? 'outputting' : pipelineState,
       capsuleExpanded,
       hasError,
       contextMenuOpen,
       translationTargetMenuOpen,
+      live,
     )
     const windowWidth = size.width + 24
     const windowHeight = size.height + 24
-    const shouldShow = getCapsuleVisibility({
-      capsuleAutoHide,
-      contextMenuOpen,
-      translationTargetMenuOpen,
-      capsuleExpanded,
-      hasError,
-      pipelineState,
-    })
+    const shouldShow =
+      capsuleDone ||
+      getCapsuleVisibility({
+        capsuleAutoHide,
+        contextMenuOpen,
+        translationTargetMenuOpen,
+        capsuleExpanded,
+        hasError,
+        pipelineState,
+      })
 
     import('@tauri-apps/api/window')
       .then(
@@ -412,19 +422,22 @@ export function useCapsuleResize() {
     }
   }, [
     pipelineState,
+    capsuleDone,
     capsuleExpanded,
     hasError,
     contextMenuOpen,
     translationTargetMenuOpen,
     capsuleAutoHide,
     setContextMenuReady,
+    live,
   ])
 
   return getSizeForState(
-    pipelineState,
+    capsuleDone ? 'outputting' : pipelineState,
     capsuleExpanded,
     hasError,
     contextMenuOpen,
     translationTargetMenuOpen,
+    live,
   )
 }

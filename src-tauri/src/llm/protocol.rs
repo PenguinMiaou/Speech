@@ -401,6 +401,23 @@ pub fn apply_auth_headers(
     }
 }
 
+/// The text of a finished reply, without what the model reasoned: what is typed or kept
+/// for the user. A reply that holds only reasoning has none.
+pub fn reply_text(kind: LlmApiKind, body: &Value) -> String {
+    match kind {
+        LlmApiKind::OpenAiCompatible => body["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .to_string(),
+        other => response_text(other, body),
+    }
+}
+
+/// Whether a reply that holds no text holds reasoning instead.
+pub fn reasoned_only(text: &str, reasoning_chars: usize) -> bool {
+    text.trim().is_empty() && reasoning_chars > 0
+}
+
 pub fn response_text(kind: LlmApiKind, body: &Value) -> String {
     match kind {
         LlmApiKind::AnthropicMessages => body["content"]
@@ -614,8 +631,44 @@ pub fn strip_think_block(text: &str) -> String {
     output
 }
 
+/// What a service said when it refused a request, fit to show: a web page, such as a
+/// gateway's timeout page, comes down to its title; other text to one line.
+pub fn readable_error_body(body: &str) -> String {
+    let body = body.trim();
+    let lower = body.to_ascii_lowercase();
+    let page =
+        lower.starts_with("<!doctype") || lower.starts_with("<html") || lower.starts_with("<?xml");
+    let text = if page {
+        match (lower.find("<title"), lower.find("</title>")) {
+            (Some(open), Some(close)) if open < close => body[open..close]
+                .split_once('>')
+                .map(|(_, title)| title)
+                .unwrap_or_default(),
+            _ => "",
+        }
+    } else {
+        body
+    };
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_web_page_sent_for_an_error_comes_down_to_its_title() {
+        let page = "<!doctype html> <html xmlns=\"http://www.w3.org/1999/xhtml\"><head>\
+<meta charset=\"utf-8\"><title> 504 Gateway\n Time-out </title></head><body>…</body></html>";
+        assert_eq!(super::readable_error_body(page), "504 Gateway Time-out");
+        assert_eq!(
+            super::readable_error_body("<html><body>busy</body></html>"),
+            ""
+        );
+        assert_eq!(
+            super::readable_error_body("  {\"error\": \"model\n not found\"} "),
+            "{\"error\": \"model not found\"}"
+        );
+    }
+
     use super::*;
 
     fn messages() -> Vec<Value> {
@@ -952,6 +1005,17 @@ mod tests {
         let mut body =
             build_chat_body(C, "custom", url, "deepseek-chat", messages(), 8, 0.3, false);
         assert!(!strip_reasoning_off(&mut body));
+    }
+
+    #[test]
+    fn the_reply_typed_never_holds_reasoning() {
+        let chat = json!({"choices": [{"message": {"content": "", "reasoning_content": "hm"}}]});
+        assert_eq!(reply_text(C, &chat), "");
+        let both = json!({"choices": [{"message": {"content": "Hi", "reasoning_content": "hm"}}]});
+        assert_eq!(reply_text(C, &both), "Hi");
+        assert!(reasoned_only(" ", 2));
+        assert!(!reasoned_only("Hi", 2));
+        assert!(!reasoned_only("", 0));
     }
 
     #[test]

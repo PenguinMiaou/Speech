@@ -34,6 +34,30 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+describe('Recording capsule words', () => {
+  it('shows the newest words said while recording', () => {
+    useAppStore.setState({ partialTranscript: '', pipelineState: 'recording' })
+    const { rerender } = render(<CapsuleRecording />)
+    expect(document.querySelector('[aria-live]')).toBeNull()
+    useAppStore.setState({ partialTranscript: 'x'.repeat(100) + 'the newest words' })
+    rerender(<CapsuleRecording />)
+    const line = document.querySelector('[aria-live]')
+    expect(line?.textContent?.endsWith('the newest words')).toBe(true)
+    expect(line?.textContent?.length).toBe(80)
+    // Switched off, a streaming service's words are not shown either.
+    useAppStore.setState({
+      config: { ...useAppStore.getState().config, dictation_live_text: false },
+    })
+    rerender(<CapsuleRecording />)
+    expect(document.querySelector('[aria-live]')).toBeNull()
+    useAppStore.setState({
+      partialTranscript: '',
+      pipelineState: 'idle',
+      config: { ...useAppStore.getState().config, dictation_live_text: true },
+    })
+  })
+})
+
 describe('Capsule cancel buttons', () => {
   it('does not let recording cancel pointer events reach the capsule shell', () => {
     const onPointerDown = vi.fn()

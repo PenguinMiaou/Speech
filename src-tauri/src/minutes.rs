@@ -59,8 +59,8 @@ fn write(store: &Path, templates: &[Template]) -> Result<(), String> {
     std::fs::write(store, raw).map_err(|error| error.to_string())
 }
 
-/// Adds the text file at `path` as a template named after the file, replacing one of
-/// the same name.
+/// Adds the text file at `path` as a template named after the file. Where a template has
+/// that name already it is kept, and the new one is numbered: "Weekly (2)".
 fn import_into(store: &Path, path: &Path) -> Result<Vec<Template>, String> {
     let unreadable = |_| "template_unreadable".to_string();
     let size = std::fs::metadata(path).map_err(unreadable)?.len();
@@ -78,7 +78,15 @@ fn import_into(store: &Path, path: &Path) -> Result<Vec<Template>, String> {
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
     let mut templates = read(store);
-    templates.retain(|template| template.name != name);
+    let taken = |name: &str| templates.iter().any(|template| template.name == name);
+    let name = if taken(&name) {
+        (2..)
+            .map(|number| format!("{name} ({number})"))
+            .find(|numbered| !taken(numbered))
+            .unwrap_or(name)
+    } else {
+        name
+    };
     templates.push(Template {
         name,
         text: text.to_string(),
@@ -340,7 +348,10 @@ note is about.",
     vec![
         json!({ "role": "system", "content": format!(
             "You write the minutes of a meeting from {what}. Follow the template: keep its \
-headings and their order, and fill in each one. Where the meeting does not give what a \
+headings and their order, and fill in each one. Lines written under a heading of the \
+template say how to fill in that part only, and come before the general rules here on form \
+and length; lines before the first heading say how to write the whole. Do not copy those \
+lines into the minutes. Where the meeting does not give what a \
 heading asks for, say under it that this was not mentioned. Tell what was decided apart \
 from what was only discussed, proposed or asked for. {careful}Write each task on a line of its own as \
 \"- [ ] task — owner, deadline\", leaving out an owner or deadline nobody named and writing \
@@ -472,7 +483,7 @@ async fn complete_as(
     if !used.is_empty() {
         crate::llm::usage::report(used);
     }
-    let text = protocol::strip_think_block(&protocol::response_text(api_kind, &answer));
+    let text = protocol::strip_think_block(&protocol::reply_text(api_kind, &answer));
     let text = text.trim();
     if text.is_empty() {
         return Err("llm_empty".to_string());
@@ -4739,6 +4750,10 @@ mod tests {
         assert!(user.contains("<transcript>\n说话人 1  00:00\n开会\n</transcript>"));
         let system = messages[0]["content"].as_str().unwrap();
         assert!(system.contains("Never invent"));
+        // What is written under a heading rules that part, ahead of the general rules.
+        assert!(
+            system.contains("say how to fill in that part only, and come before the general rules")
+        );
         assert!(!user.contains("own_notes") && !system.contains("own notes"));
         assert!(minutes_messages("n", "t", "", &[], true)[1]["content"]
             .as_str()
@@ -4835,12 +4850,16 @@ mod tests {
                 text: "## 结论\n## 待办".into()
             }]
         );
+        // The same name again keeps the one there and numbers the new one.
         std::fs::write(&file, "## 新版").unwrap();
         let templates = import_into(&store, &file).unwrap();
-        assert_eq!(templates.len(), 1);
-        assert_eq!(templates[0].text, "## 新版");
-        assert_eq!(read(&store), templates);
-        assert!(remove_from(&store, "周会").unwrap().is_empty());
+        assert_eq!(templates.len(), 2);
+        assert_eq!(templates[0].text, "## 结论\n## 待办");
+        assert_eq!(templates[1].name, "周会 (2)");
+        assert_eq!(templates[1].text, "## 新版");
+        assert_eq!(import_into(&store, &file).unwrap()[2].name, "周会 (3)");
+        assert_eq!(read(&store).len(), 3);
+        assert_eq!(remove_from(&store, "周会").unwrap().len(), 2);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CheckCircle2, XCircle, Loader2 } from 'lucide-react'
 import { useAppStore, type AppConfig } from '../../stores/appStore'
@@ -93,7 +94,19 @@ function ApiForm({ onSelect }: { onSelect: (provider: string) => void }) {
       )
     : ONBOARDING_STT_PROVIDERS
 
+  // What is tested, as it is now: a test that comes back after it changed is let be.
+  const tested = [
+    config.stt_provider,
+    config.stt_api_key,
+    config.stt_custom_api_key,
+    config.stt_custom_base_url,
+    config.stt_custom_model,
+  ].join('\n')
+  const testedNow = useRef(tested)
+  testedNow.current = tested
+
   const handleTest = async () => {
+    const asked = tested
     setSttTestStatus('testing')
     try {
       const ok = isCustomWhisper
@@ -104,9 +117,9 @@ function ApiForm({ onSelect }: { onSelect: (provider: string) => void }) {
             config.stt_custom_model,
           )
         : await testSttConnection(config.stt_api_key, config.stt_provider)
-      setSttTestStatus(ok ? 'success' : 'error')
+      if (testedNow.current === asked) setSttTestStatus(ok ? 'success' : 'error')
     } catch {
-      setSttTestStatus('error')
+      if (testedNow.current === asked) setSttTestStatus('error')
     }
   }
 
