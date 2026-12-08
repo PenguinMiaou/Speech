@@ -48,6 +48,7 @@ const mockAppStore = {
     word: string
     pronunciation: string | null
     learned_from?: string | null
+    misheard?: Array<{ id: number; heard: string; hits: number }>
   }>,
   config: { learn_from_edits: true },
   updateConfig: vi.fn(),
@@ -74,6 +75,7 @@ describe('DictionaryPane', () => {
     vi.mocked(tauri.getCorrectionRules).mockResolvedValue([])
     vi.mocked(tauri.addDictionaryEntry).mockResolvedValue(undefined)
     vi.mocked(tauri.removeDictionaryEntry).mockResolvedValue(undefined)
+    vi.mocked(tauri.forgetMisheard).mockResolvedValue(undefined)
     vi.mocked(tauri.addCorrectionRule).mockResolvedValue(undefined)
     vi.mocked(tauri.removeCorrectionRule).mockResolvedValue(undefined)
     vi.mocked(tauri.setCorrectionRuleEnabled).mockResolvedValue(undefined)
@@ -109,6 +111,30 @@ describe('DictionaryPane', () => {
 
     expect(screen.getAllByText('dictionary.learned')).toHaveLength(1)
     expect(screen.getByText('Ghostty').parentElement).toHaveTextContent('dictionary.learned')
+  })
+
+  it('lists each way a word was misheard and forgets one on request', async () => {
+    mockAppStore.dictionary = [
+      {
+        id: 1,
+        word: 'Token',
+        pronunciation: null,
+        misheard: [
+          { id: 7, heard: 'Tokin', hits: 3 },
+          { id: 8, heard: 'Tolkien', hits: 1 },
+        ],
+      },
+    ]
+
+    render(<DictionaryPane />)
+
+    expect(screen.getByText('Tokin ×3')).toBeInTheDocument()
+    expect(screen.getByText('Tolkien')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'dictionary.forgetMisheard Tokin' }))
+
+    await waitFor(() => expect(tauri.forgetMisheard).toHaveBeenCalledWith(7))
+    expect(tauri.removeDictionaryEntry).not.toHaveBeenCalled()
+    await waitFor(() => expect(tauri.getDictionary).toHaveBeenCalled())
   })
 
   it('switches learning from corrections off', () => {

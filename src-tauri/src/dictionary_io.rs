@@ -793,6 +793,7 @@ mod tests {
             word: "  =HYPERLINK(\"https://example.com\")".to_string(),
             pronunciation: Some("+cmd".to_string()),
             learned_from: None,
+            misheard: Vec::new(),
         }];
         let corrections = vec![CorrectionRule {
             id: 2,
@@ -864,6 +865,7 @@ correction,,,cloud,Claude,true\n";
                 word: "OpenTypeless".to_string(),
                 pronunciation: None,
                 learned_from: None,
+                misheard: Vec::new(),
             }],
             &[CorrectionRule {
                 id: 8,

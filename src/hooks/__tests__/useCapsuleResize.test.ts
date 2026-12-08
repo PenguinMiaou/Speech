@@ -389,6 +389,25 @@ describe('useCapsuleResize async updates', () => {
     },
   )
 
+  it('hides an error that runs out before shrinking the window, so it fades out whole', async () => {
+    render(createElement(HookHarness))
+    await waitFor(() => expect(windowApiMocks.hide).toHaveBeenCalled())
+    act(() => useAppStore.setState({ pipelineError: 'AI quota used' }))
+    await waitFor(() => expect(windowApiMocks.show).toHaveBeenCalled())
+    windowApiMocks.setSize.mockClear()
+    windowApiMocks.hide.mockClear()
+
+    act(() => useAppStore.setState({ pipelineError: null }))
+
+    await waitFor(() => expect(windowApiMocks.hide).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(windowApiMocks.setSize.mock.lastCall?.[0]).toMatchObject({ width: 60, height: 60 }),
+    )
+    const hidden = windowApiMocks.hide.mock.invocationCallOrder[0]
+    const shrunk = windowApiMocks.setSize.mock.invocationCallOrder[0]
+    expect(hidden).toBeLessThan(shrunk)
+  })
+
   it('widens the recording capsule once there are words to show', async () => {
     render(createElement(HookHarness))
     await waitFor(() => expect(windowApiMocks.hide).toHaveBeenCalled())
@@ -398,7 +417,7 @@ describe('useCapsuleResize async updates', () => {
     )
     act(() => useAppStore.setState({ partialTranscript: 'hello' }))
     await waitFor(() =>
-      expect(windowApiMocks.setSize.mock.lastCall?.[0]).toMatchObject({ width: 364, height: 84 }),
+      expect(windowApiMocks.setSize.mock.lastCall?.[0]).toMatchObject({ width: 364, height: 60 }),
     )
     act(() => useAppStore.setState({ pipelineState: 'idle', partialTranscript: '' }))
   })

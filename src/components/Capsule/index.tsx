@@ -1,4 +1,4 @@
-import { useRef, useCallback, useEffect } from 'react'
+import { useRef, useCallback, useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { shownWords, useAppStore } from '../../stores/appStore'
 import { useRecording } from '../../hooks/useRecording'
@@ -31,9 +31,26 @@ function getCapsuleState(
   return pipelineState
 }
 
-export function getCapsuleShellSize(capsuleState: string, translating: boolean, live = false) {
-  // With the words said under its controls, as wide as the window is made for them.
-  if (capsuleState === 'recording' && live) return { width: 340, height: 60 }
+/** The longest the capsule grows with the words said while recording. */
+const MOST_LIVE_WIDTH = 340
+
+/** Whether a capsule `wanted` wide for all the words said is longer than it grows. */
+export function wordsOverflow(wanted: number) {
+  return wanted > MOST_LIVE_WIDTH
+}
+
+export function getCapsuleShellSize(
+  capsuleState: string,
+  translating: boolean,
+  live = false,
+  wanted = 0,
+): { width: number; height: number } {
+  // Longer with the words said between the waveform and the timer, up to a limit; as it
+  // is without them until they are measured.
+  if (capsuleState === 'recording' && live) {
+    const without = getCapsuleShellSize(capsuleState, translating).width
+    return { width: Math.min(MOST_LIVE_WIDTH, Math.max(without, wanted)), height: 36 }
+  }
   switch (capsuleState) {
     case 'idle':
       return { width: 36, height: 36 }
@@ -89,7 +106,9 @@ export function Capsule() {
   }, [pipelineState, hasError, setCapsuleDone])
   const capsuleState = getCapsuleState(pipelineState, hasError, hasNotice, capsuleDone)
   const live = useAppStore((s) => shownWords(s) !== '')
-  const capsuleShellSize = getCapsuleShellSize(capsuleState, activeVoiceMode === 'translate', live)
+  const translating = activeVoiceMode === 'translate'
+  const [wanted, setWanted] = useState(0)
+  const capsuleShellSize = getCapsuleShellSize(capsuleState, translating, live, wanted)
 
   const handlePointerDown = useCallback((e: React.PointerEvent) => {
     if (e.button !== 0) return
@@ -167,7 +186,7 @@ export function Capsule() {
       <motion.div
         layout
         transition={{ layout: { duration: 0.2, ease: [0.2, 0, 0, 1] } }}
-        className={`absolute left-3 ${live && capsuleState === 'recording' ? 'rounded-[18px]' : 'rounded-full'} pointer-events-auto shrink-0 ${
+        className={`absolute left-3 rounded-full pointer-events-auto shrink-0 ${
           capsuleState === 'error'
             ? 'jelly-capsule-error'
             : capsuleState === 'idle'
@@ -190,7 +209,9 @@ export function Capsule() {
           >
             {capsuleState === 'idle' && <CapsuleIdle />}
             {capsuleState === 'preparing' && <CapsulePreparing />}
-            {capsuleState === 'recording' && <CapsuleRecording />}
+            {capsuleState === 'recording' && (
+              <CapsuleRecording onWidth={setWanted} faded={wordsOverflow(wanted)} />
+            )}
             {capsuleState === 'transcribing' && <CapsuleProcessing />}
             {capsuleState === 'polishing' && <CapsulePolishing />}
             {capsuleState === 'outputting' && <CapsuleComplete typing />}

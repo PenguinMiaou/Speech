@@ -1,0 +1,34 @@
+[package]
+name = "speech-core"
+version = "1.2.18"
+description = "Polish rules, voice commands and their context, shared by the desktop app and the iOS keyboard"
+license = "MIT"
+edition = "2021"
+rust-version = "1.82"
+
+[workspace]
+
+[features]
+default = ["native-tls"]
+# Exposes llm::testing::ScriptedProvider to other crates' tests.
+testing = []
+# The desktop's TLS: the system's, with reqwest's other default features.
+native-tls = ["reqwest/default-tls", "reqwest/system-proxy"]
+# The iOS keyboard's TLS: rustls with bundled roots, so nothing links OpenSSL.
+rustls = ["reqwest/rustls-tls"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["time"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "charset", "http2"] }
+tracing = "0.1"
+futures-util = "0.3"
+async-trait = "0.1.92"
+url = "2"
+chrono = "0.4"
+pinyin = { version = "0.11.0", default-features = false, features = ["plain", "heteronym"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros", "time", "test-util"] }
+wiremock = "0.6"

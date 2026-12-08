@@ -1,9 +1,9 @@
 pub mod cache;
 mod infer;
 pub mod platform;
-pub mod profiles;
+pub use speech_core::context_profiles as profiles;
 pub mod registry;
-pub mod types;
+pub use speech_core::context_types as types;
 pub mod user_mappings;
 
 pub use cache::ContextDetectorHandle;

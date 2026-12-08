@@ -44,6 +44,9 @@ describe('Recording capsule words', () => {
     const line = document.querySelector('[aria-live]')
     expect(line?.textContent?.endsWith('the newest words')).toBe(true)
     expect(line?.textContent?.length).toBe(80)
+    // One row with the controls, cut without an ellipsis.
+    expect(line?.parentElement?.querySelector('button[aria-label]')).not.toBeNull()
+    expect(line?.className).not.toContain('truncate')
     // Switched off, a streaming service's words are not shown either.
     useAppStore.setState({
       config: { ...useAppStore.getState().config, dictation_live_text: false },
@@ -55,6 +58,29 @@ describe('Recording capsule words', () => {
       pipelineState: 'idle',
       config: { ...useAppStore.getState().config, dictation_live_text: true },
     })
+  })
+})
+
+describe('Recording capsule width', () => {
+  it('tells how wide the capsule must be for all the words shown', () => {
+    // The row is 180 wide, its words line 55 with 8 of padding, and the words 50.4.
+    const offset = vi
+      .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.tagName === 'BDI' ? 50.4 : 180
+      })
+    const client = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.tagName === 'P' ? 55 : 0
+      })
+    const onWidth = vi.fn()
+    useAppStore.setState({ partialTranscript: 'hello there', pipelineState: 'recording' })
+    render(<CapsuleRecording onWidth={onWidth} />)
+    expect(onWidth).toHaveBeenLastCalledWith(184)
+    offset.mockRestore()
+    client.mockRestore()
+    useAppStore.setState({ partialTranscript: '', pipelineState: 'idle' })
   })
 })
 

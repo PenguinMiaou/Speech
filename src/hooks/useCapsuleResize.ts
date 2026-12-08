@@ -150,8 +150,8 @@ function getSizeForState(
     case 'preparing':
       return { width: 180, height: 36 }
     case 'recording':
-      // Wider, with a line under the controls for the words said so far.
-      return live ? { width: 340, height: 60 } : { width: 200, height: 36 }
+      // Longer, with the words said so far in the same row.
+      return live ? { width: 340, height: 36 } : { width: 200, height: 36 }
     case 'transcribing':
     case 'polishing':
       return { width: 200, height: 36 }
@@ -162,6 +162,31 @@ function getSizeForState(
       return { width: 168, height: 36 }
     default:
       return { width: 36, height: 36 }
+  }
+}
+
+/**
+ * Fades the capsule out where it is, so that it goes away whole instead of being cut by
+ * the window shrinking first. Resolves at once without animation support or with reduced
+ * motion. The returned animation holds the capsule faded until it is cancelled.
+ */
+function fadeOut(): { done: Promise<void>; animation: Animation | null } {
+  const root = document.body
+  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  if (typeof root.animate !== 'function' || reduced) {
+    return { done: Promise.resolve(), animation: null }
+  }
+  const animation = root.animate([{ opacity: 1 }, { opacity: 0 }], {
+    duration: 200,
+    easing: 'cubic-bezier(0.2, 0, 0, 1)',
+    fill: 'forwards',
+  })
+  return {
+    done: animation.finished.then(
+      () => {},
+      () => {},
+    ),
+    animation,
   }
 }
 
@@ -180,6 +205,8 @@ export function useCapsuleResize() {
   const capsuleDone = useAppStore((s) => s.capsuleDone && s.pipelineState === 'idle')
   const initialized = useRef(false)
   const prevWindowSize = useRef<{ width: number; height: number } | null>(null)
+  const shown = useRef(false)
+  const fading = useRef<Animation | null>(null)
   const effectGeneration = useRef(0)
 
   // A notice is shown the way an error is: the capsule widens and stays visible.
@@ -286,12 +313,26 @@ export function useCapsuleResize() {
             } else {
               await win.hide().catch(() => {})
             }
+            shown.current = shouldShow
             if (!isCurrent()) return
 
             initialized.current = true
             if (!isCurrent()) return
             prevWindowSize.current = { width: windowWidth, height: windowHeight }
             return
+          }
+
+          if (!shouldShow && shown.current) {
+            // Going away: fade out at the size it has, then hide, then resize unseen.
+            const fade = fadeOut()
+            fading.current = fade.animation
+            await fade.done
+            if (!isCurrent()) return
+            await win.hide().catch(() => {})
+            shown.current = false
+            fading.current?.cancel()
+            fading.current = null
+            if (!isCurrent()) return
           }
 
           // Keep the center stable when the idle bubble expands into a recording bar.
@@ -412,6 +453,7 @@ export function useCapsuleResize() {
           } else {
             await win.hide().catch(() => {})
           }
+          shown.current = shouldShow
           if (!isCurrent()) return
         },
       )
@@ -419,6 +461,9 @@ export function useCapsuleResize() {
 
     return () => {
       cancelled = true
+      // A new state while fading out shows the capsule again as it is.
+      fading.current?.cancel()
+      fading.current = null
     }
   }, [
     pipelineState,

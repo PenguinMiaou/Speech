@@ -28,6 +28,12 @@ describe('capsuleErrorKeyFromPayload', () => {
     ).toBe('llm_quota_exceeded')
   })
 
+  it('tells an account out of credit apart from a usage limit', () => {
+    expect(capsuleErrorKeyFromPayload({ code: 'llm_out_of_credit', retry_count: 0 })).toBe(
+      'llm_out_of_credit',
+    )
+  })
+
   it('keeps structured Wayland clipboard copy-only warnings short', () => {
     expect(
       capsuleErrorKeyFromPayload({

@@ -21,6 +21,7 @@ import {
   commitDictionaryImport,
   exportDictionaryCsv,
   exportDictionaryJson,
+  forgetMisheard,
   getCorrectionRules,
   getDictionary,
   previewDictionaryImport,
@@ -160,6 +161,16 @@ export function DictionaryPane() {
       await refreshDictionary()
     } catch (error) {
       console.error('Failed to remove entry:', error)
+      toast.error(t('dictionary.failedToRemove'))
+    }
+  }
+
+  const handleForgetMisheard = async (id: number) => {
+    try {
+      await forgetMisheard(id)
+      await refreshDictionary()
+    } catch (error) {
+      console.error('Failed to forget a misheard form:', error)
       toast.error(t('dictionary.failedToRemove'))
     }
   }
@@ -470,14 +481,43 @@ export function DictionaryPane() {
                     key={entry.id}
                     className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_64px] gap-2 border-t border-border px-3 py-2.5 text-[13px] hover:bg-bg-secondary/50"
                   >
-                    <span className="flex min-w-0 items-center gap-1.5 text-text-primary">
-                      <span className="min-w-0 truncate">{entry.word}</span>
-                      {entry.learned_from && (
+                    <span className="flex min-w-0 flex-col gap-1">
+                      <span className="flex min-w-0 items-center gap-1.5 text-text-primary">
+                        <span className="min-w-0 truncate">{entry.word}</span>
+                        {entry.learned_from && (
+                          <span
+                            title={t('dictionary.learnedFrom', { heard: entry.learned_from })}
+                            className="flex-shrink-0 rounded-xs bg-bg-secondary px-1.5 py-0.5 text-[11px] text-text-tertiary"
+                          >
+                            {t('dictionary.learned')}
+                          </span>
+                        )}
+                      </span>
+                      {(entry.misheard?.length ?? 0) > 0 && (
                         <span
-                          title={t('dictionary.learnedFrom', { heard: entry.learned_from })}
-                          className="flex-shrink-0 rounded-xs bg-bg-secondary px-1.5 py-0.5 text-[11px] text-text-tertiary"
+                          className="flex min-w-0 flex-wrap items-center gap-1 text-[11px] text-text-tertiary"
+                          title={t('dictionary.misheardHint')}
                         >
-                          {t('dictionary.learned')}
+                          {t('dictionary.misheardAs')}
+                          {entry.misheard?.map((form) => (
+                            <span
+                              key={form.id}
+                              className="flex items-center gap-0.5 rounded-xs bg-bg-secondary py-0.5 pl-1.5 pr-0.5"
+                            >
+                              <span>
+                                {form.hits > 1 ? `${form.heard} ×${form.hits}` : form.heard}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void handleForgetMisheard(form.id)}
+                                aria-label={`${t('dictionary.forgetMisheard')} ${form.heard}`}
+                                title={t('dictionary.forgetMisheard')}
+                                className="rounded-xs p-0.5 hover:text-text-primary"
+                              >
+                                <X size={10} />
+                              </button>
+                            </span>
+                          ))}
                         </span>
                       )}
                     </span>

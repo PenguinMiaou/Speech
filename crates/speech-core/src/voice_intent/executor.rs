@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::app_detector::types::TargetAppGuard;
+use crate::context_types::TargetAppGuard;
 
 use super::search::SearchUrl;
 use super::{VoiceIntent, VoiceIntentKind, VoiceOutputPlacement, VoiceRoutingFlags};
@@ -304,7 +304,7 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
-    use crate::app_detector::types::TargetAppGuard;
+    use crate::context_types::TargetAppGuard;
     use crate::voice_intent::{
         CommandLocale, SearchProvider, VoiceIntent, VoiceIntentKind, VoiceOutputPlacement,
         VoiceRoutingFlags,

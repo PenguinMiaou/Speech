@@ -1,5 +1,5 @@
-use crate::app_detector::profiles::style_override;
-use crate::app_detector::types::{ContextFamily, ContextProfileSummary};
+use crate::context_profiles::style_override;
+use crate::context_types::{ContextFamily, ContextProfileSummary};
 use crate::voice_intent::{VoiceIntent, VoiceIntentKind};
 
 use super::context_policy::ContextPolicy;
@@ -454,7 +454,7 @@ fn legacy_context_summary(app_type: AppType) -> ContextProfileSummary {
         app_label: "General".to_string(),
         icon_key: "general".to_string(),
         override_id: None,
-        browser_access_status: crate::app_detector::types::BrowserAccessStatus::NotApplicable,
+        browser_access_status: crate::context_types::BrowserAccessStatus::NotApplicable,
         browser_target: None,
     }
 }
@@ -948,8 +948,7 @@ mod tests {
                 app_label: "Slack".to_string(),
                 icon_key: "slack".to_string(),
                 override_id: None,
-                browser_access_status:
-                    crate::app_detector::types::BrowserAccessStatus::NotApplicable,
+                browser_access_status: crate::context_types::BrowserAccessStatus::NotApplicable,
                 browser_target: None,
             },
             dictionary: &[],
@@ -976,8 +975,7 @@ mod tests {
                 app_label: "X".to_string(),
                 icon_key: "x".to_string(),
                 override_id: None,
-                browser_access_status:
-                    crate::app_detector::types::BrowserAccessStatus::NotApplicable,
+                browser_access_status: crate::context_types::BrowserAccessStatus::NotApplicable,
                 browser_target: None,
             },
             dictionary: &[],
@@ -1006,8 +1004,7 @@ mod tests {
                 app_label: "Test".to_string(),
                 icon_key: "general".to_string(),
                 override_id: None,
-                browser_access_status:
-                    crate::app_detector::types::BrowserAccessStatus::NotApplicable,
+                browser_access_status: crate::context_types::BrowserAccessStatus::NotApplicable,
                 browser_target: None,
             },
             dictionary: &[],
@@ -1060,8 +1057,7 @@ mod tests {
                 app_label: "Gmail".to_string(),
                 icon_key: "gmail".to_string(),
                 override_id: None,
-                browser_access_status:
-                    crate::app_detector::types::BrowserAccessStatus::NotApplicable,
+                browser_access_status: crate::context_types::BrowserAccessStatus::NotApplicable,
                 browser_target: None,
             },
             dictionary: &[],
@@ -1095,8 +1091,7 @@ mod tests {
                 app_label: "General".to_string(),
                 icon_key: "general".to_string(),
                 override_id: None,
-                browser_access_status:
-                    crate::app_detector::types::BrowserAccessStatus::NotApplicable,
+                browser_access_status: crate::context_types::BrowserAccessStatus::NotApplicable,
                 browser_target: None,
             },
             dictionary: &[],

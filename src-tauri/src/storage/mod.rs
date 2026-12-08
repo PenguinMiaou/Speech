@@ -1972,6 +1972,17 @@ pub struct DictionaryEntry {
     /// How the word was heard before the user corrected it. Set on words learned from edits.
     #[serde(default)]
     pub learned_from: Option<String>,
+    /// Each way the word was misheard before the user corrected it, most often first.
+    #[serde(default)]
+    pub misheard: Vec<Misheard>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Misheard {
+    pub id: i64,
+    pub heard: String,
+    /// How many times the user corrected this form to the word.
+    pub hits: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2046,6 +2057,24 @@ impl DictionaryStore {
         if !has_learned_from {
             conn.execute_batch("ALTER TABLE dictionary ADD COLUMN learned_from TEXT;")?;
         }
+        let has_misheard = conn
+            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'misheard'")?
+            .exists([])?;
+        if !has_misheard {
+            // The one form a word learned before kept moves here, once.
+            conn.execute_batch(
+                "CREATE TABLE misheard (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    word_id INTEGER NOT NULL,
+                    heard TEXT NOT NULL,
+                    hits INTEGER NOT NULL DEFAULT 1
+                );
+                CREATE INDEX misheard_word ON misheard (word_id);
+                INSERT INTO misheard (word_id, heard)
+                    SELECT id, learned_from FROM dictionary
+                    WHERE learned_from IS NOT NULL AND learned_from != '' ORDER BY id;",
+            )?;
+        }
         let has_direct = conn
             .prepare("SELECT 1 FROM pragma_table_info('correction_rules') WHERE name = 'direct'")?
             .exists([])?;
@@ -2059,17 +2088,44 @@ impl DictionaryStore {
         })
     }
 
-    /// Adds a word the user corrected by hand. Returns false when the word is already known.
+    /// Adds a word the user corrected by hand, with the way it was misheard. A word already
+    /// known gets the new way added, and one heard so again is counted. Returns whether
+    /// anything new was learned.
     pub async fn learn(&self, heard: &str, word: &str) -> Result<bool> {
         let word = validate_dictionary_text(word, 100, "dictionary_word")?;
         let heard = validate_dictionary_text(heard, 100, "dictionary_word")?;
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        if dictionary_identity_exists(&conn, &normalized_dictionary_identity(&word), None)? {
+        let heard_identity = normalized_dictionary_identity(&heard);
+        if heard_identity == normalized_dictionary_identity(&word) {
             return Ok(false);
         }
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let known = dictionary_id(&conn, &normalized_dictionary_identity(&word))?;
+        let word_id = match known {
+            Some(id) => id,
+            None => {
+                conn.execute(
+                    "INSERT INTO dictionary (word, learned_from) VALUES (?1, ?2)",
+                    rusqlite::params![word, heard],
+                )?;
+                conn.last_insert_rowid()
+            }
+        };
+        let mut forms = conn.prepare("SELECT id, heard FROM misheard WHERE word_id = ?1")?;
+        let same = forms
+            .query_map([word_id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?
+            .filter_map(|row| row.ok())
+            .find(|(_, form)| normalized_dictionary_identity(form) == heard_identity)
+            .map(|(id, _)| id);
+        drop(forms);
+        if let Some(id) = same {
+            conn.execute("UPDATE misheard SET hits = hits + 1 WHERE id = ?1", [id])?;
+            return Ok(known.is_none());
+        }
         conn.execute(
-            "INSERT INTO dictionary (word, learned_from) VALUES (?1, ?2)",
-            rusqlite::params![word, heard],
+            "INSERT INTO misheard (word_id, heard) VALUES (?1, ?2)",
+            rusqlite::params![word_id, heard],
         )?;
         Ok(true)
     }
@@ -2111,12 +2167,20 @@ impl DictionaryStore {
         Ok(())
     }
 
+    /// Forgets one way a word was misheard, leaving the word.
+    pub async fn forget_misheard(&self, id: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute("DELETE FROM misheard WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
     pub async fn remove(&self, id: i64) -> Result<()> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "DELETE FROM dictionary WHERE id = ?1",
             rusqlite::params![id],
         )?;
+        conn.execute("DELETE FROM misheard WHERE word_id = ?1", [id])?;
         Ok(())
     }
 
@@ -2131,11 +2195,30 @@ impl DictionaryStore {
                 word: row.get(1)?,
                 pronunciation: row.get(2)?,
                 learned_from: row.get(3)?,
+                misheard: Vec::new(),
             })
         })?;
         let mut entries = Vec::new();
         for row in rows {
             entries.push(row?);
+        }
+        drop(stmt);
+        let mut forms = conn
+            .prepare("SELECT word_id, id, heard, hits FROM misheard ORDER BY hits DESC, id ASC")?;
+        let forms = forms.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                Misheard {
+                    id: row.get(1)?,
+                    heard: row.get(2)?,
+                    hits: row.get(3)?,
+                },
+            ))
+        })?;
+        for (word_id, form) in forms.filter_map(|row| row.ok()) {
+            if let Some(entry) = entries.iter_mut().find(|entry| entry.id == word_id) {
+                entry.misheard.push(form);
+            }
         }
         Ok(entries)
     }
@@ -2339,16 +2422,17 @@ impl DictionaryStore {
         Ok(())
     }
 
-    /// The rules polish is given: the user's own, then the words learned from corrections,
-    /// newest first. Polish applies them by context, so a misheard form that is also an
+    /// The rules polish is given: the user's own, then the ways learned words were misheard,
+    /// the most often corrected first, then the newest. Polish applies them by context, so a misheard form that is also an
     /// ordinary word is not replaced blindly.
     pub async fn rules_for_polish(&self) -> Vec<CorrectionRule> {
         const MAX_LEARNED: usize = 50;
         let mut rules = self.enabled_correction_rules().await;
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(mut stmt) = conn.prepare(
-            "SELECT id, learned_from, word FROM dictionary
-             WHERE learned_from IS NOT NULL AND learned_from != '' ORDER BY id DESC LIMIT ?1",
+            "SELECT misheard.id, misheard.heard, dictionary.word
+             FROM misheard JOIN dictionary ON dictionary.id = misheard.word_id
+             ORDER BY misheard.hits DESC, misheard.id DESC LIMIT ?1",
         ) else {
             return rules;
         };
@@ -2457,6 +2541,21 @@ fn validate_dictionary_text(value: &str, max_chars: usize, field: &str) -> Resul
         anyhow::bail!("{field}_too_long");
     }
     Ok(value)
+}
+
+/// The word in the dictionary with this identity.
+fn dictionary_id(conn: &Connection, identity: &str) -> Result<Option<i64>> {
+    let mut statement = conn.prepare("SELECT id, word FROM dictionary ORDER BY id")?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (id, word) = row?;
+        if normalized_dictionary_identity(&word) == identity {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 
 fn dictionary_identity_exists(
@@ -3889,12 +3988,14 @@ mod tests {
                         word: "OpenTypeless".to_string(),
                         pronunciation: None,
                         learned_from: None,
+                        misheard: Vec::new(),
                     },
                     DictionaryEntry {
                         id: 21,
                         word: " opentypeless ".to_string(),
                         pronunciation: Some("duplicate".to_string()),
                         learned_from: None,
+                        misheard: Vec::new(),
                     },
                 ]),
                 Some(vec![CorrectionRule {
@@ -3939,6 +4040,7 @@ mod tests {
                     word: "x".repeat(101),
                     pronunciation: None,
                     learned_from: None,
+                    misheard: Vec::new(),
                 }]),
                 None,
                 &HistoryRetentionPolicy::default(),
@@ -4259,19 +4361,106 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_learned_word_remembers_how_it_was_heard_and_is_added_once() {
+    async fn a_learned_word_remembers_each_way_it_was_heard_and_is_added_once() {
         let store = temp_dictionary_store("learned");
         store.add("Token", None).await.unwrap();
 
         assert!(store.learn("Gosdi", "Ghostty").await.unwrap());
-        assert!(!store.learn("Gosty", "ghostty").await.unwrap());
-        assert!(!store.learn("Tokin", "Token").await.unwrap());
+        // Another way of mishearing a word already known is learned too, but once.
+        assert!(store.learn("Gosty", "ghostty").await.unwrap());
+        assert!(!store.learn("gosty", "Ghostty").await.unwrap());
+        assert!(store.learn("Tokin", "Token").await.unwrap());
+        // A change of case only is no mishearing.
+        assert!(!store.learn("token", "Token").await.unwrap());
 
         let entries = store.list().await.unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].learned_from, None);
+        let heard = |entry: &DictionaryEntry| -> Vec<(String, i64)> {
+            entry
+                .misheard
+                .iter()
+                .map(|form| (form.heard.clone(), form.hits))
+                .collect()
+        };
+        assert_eq!(heard(&entries[0]), vec![("Tokin".to_string(), 1)]);
         assert_eq!(entries[1].word, "Ghostty");
         assert_eq!(entries[1].learned_from.as_deref(), Some("Gosdi"));
+        assert_eq!(
+            heard(&entries[1]),
+            vec![("Gosty".to_string(), 2), ("Gosdi".to_string(), 1)]
+        );
+
+        // The most often heard form comes first for polish.
+        let rules: Vec<(String, String)> = store
+            .rules_for_polish()
+            .await
+            .into_iter()
+            .map(|rule| (rule.pattern, rule.replacement))
+            .collect();
+        assert_eq!(
+            rules,
+            vec![
+                ("Gosty".to_string(), "Ghostty".to_string()),
+                ("Tokin".to_string(), "Token".to_string()),
+                ("Gosdi".to_string(), "Ghostty".to_string()),
+            ]
+        );
+
+        // Forgetting a form keeps the word; removing the word forgets its forms.
+        store
+            .forget_misheard(entries[0].misheard[0].id)
+            .await
+            .unwrap();
+        store.remove(entries[1].id).await.unwrap();
+        let entries = store.list().await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].word, "Token");
+        assert!(entries[0].misheard.is_empty());
+        assert!(store.rules_for_polish().await.is_empty());
+        assert!(store.learn("Gosdi", "Ghostty").await.unwrap());
+        assert_eq!(
+            heard(&store.list().await.unwrap()[1]),
+            vec![("Gosdi".to_string(), 1)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_word_learned_before_several_forms_were_kept_keeps_its_form() {
+        let path = std::env::temp_dir().join(format!(
+            "ot-learned-before-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE dictionary (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    word TEXT NOT NULL,
+                    pronunciation TEXT,
+                    learned_from TEXT
+                );
+                INSERT INTO dictionary (word, learned_from) VALUES ('Ghostty', 'Gosdi');",
+            )
+            .unwrap();
+        }
+        let store = DictionaryStore::new(path.clone()).unwrap();
+        let entries = store.list().await.unwrap();
+        assert_eq!(entries[0].misheard.len(), 1);
+        assert_eq!(entries[0].misheard[0].heard, "Gosdi");
+        store
+            .forget_misheard(entries[0].misheard[0].id)
+            .await
+            .unwrap();
+        drop(store);
+        // A form forgotten stays forgotten when the dictionary is opened again.
+        let store = DictionaryStore::new(path.clone()).unwrap();
+        assert!(store.list().await.unwrap()[0].misheard.is_empty());
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]

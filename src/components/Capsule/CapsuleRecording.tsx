@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { motion, useReducedMotion } from 'framer-motion'
 import { MicOff, X } from 'lucide-react'
@@ -7,11 +8,31 @@ import { Waveform } from './Waveform'
 import { DurationTimer } from './DurationTimer'
 import { TranslateTargetChip } from './TranslateTargetChip'
 
-export function CapsuleRecording() {
+interface Props {
+  /** Told how wide the capsule must be to show all the words, so that it grows with them. */
+  onWidth?: (width: number) => void
+  /** The words no longer fit: their start fades out. */
+  faded?: boolean
+}
+
+/** The words line's padding on its two sides, in pixels (`px-1`). */
+const WORDS_PADDING = 8
+
+export function CapsuleRecording({ onWidth, faded = false }: Props) {
   const { t } = useTranslation()
   const reduced = useReducedMotion()
   const micSilent = useAppStore((s) => s.micSilent)
   const said = useAppStore(shownWords)
+  const rowRef = useRef<HTMLDivElement>(null)
+  const lineRef = useRef<HTMLParagraphElement>(null)
+  const wordsRef = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const [row, line, words] = [rowRef.current, lineRef.current, wordsRef.current]
+    if (!row || !line || !words || !onWidth) return
+    // The row less the room its words line has, plus the words: measured, as the
+    // wordmark's font and the language chip change the room the controls take.
+    onWidth(Math.ceil(row.offsetWidth - (line.clientWidth - WORDS_PADDING) + words.offsetWidth))
+  }, [said, onWidth])
 
   const handleCancel = async (e: React.MouseEvent) => {
     e.stopPropagation()
@@ -27,7 +48,7 @@ export function CapsuleRecording() {
   }
 
   const controls = (
-    <motion.div className="relative z-10 flex items-center gap-1.5 h-9 pl-3 pr-2">
+    <motion.div ref={rowRef} className="relative z-10 flex items-center gap-1.5 h-9 pl-3 pr-2">
       {/* The S of the wordmark, with a slow metallic sheen */}
       <span
         aria-hidden="true"
@@ -45,7 +66,26 @@ export function CapsuleRecording() {
           <MicOff size={14} />
         </span>
       ) : (
-        <Waveform />
+        <Waveform bars={said ? 5 : undefined} maxHeight={said ? 12 : undefined} />
+      )}
+      {said && (
+        // The newest words in the row: the line is cut at its start, which fades out once
+        // the words no longer fit, so what was just said stays in view.
+        <p
+          ref={lineRef}
+          aria-live="polite"
+          className="min-w-0 flex-1 overflow-hidden whitespace-nowrap px-1 text-left text-[12.5px] text-white/90 [direction:rtl]"
+          style={
+            faded
+              ? {
+                  maskImage: 'linear-gradient(to right, transparent, #000 24px)',
+                  WebkitMaskImage: 'linear-gradient(to right, transparent, #000 24px)',
+                }
+              : undefined
+          }
+        >
+          <bdi ref={wordsRef}>{said.slice(-80)}</bdi>
+        </p>
       )}
       <TranslateTargetChip />
       <DurationTimer />
@@ -61,17 +101,5 @@ export function CapsuleRecording() {
       </button>
     </motion.div>
   )
-  if (!said) return controls
-  // The newest words: the line is cut at its start, so what was just said stays in view.
-  return (
-    <div className="relative z-10 flex flex-col">
-      {controls}
-      <p
-        aria-live="polite"
-        className="-mt-1 truncate px-3 pb-1.5 text-[12px] leading-4 text-white/85 [direction:rtl] text-left"
-      >
-        <bdi>{said.slice(-80)}</bdi>
-      </p>
-    </div>
-  )
+  return controls
 }

@@ -35,6 +35,16 @@ impl RecentDictations {
         }
     }
 
+    /// Writes the words the user corrected in `app` as corrected, so the next dictation
+    /// is told the right spelling.
+    pub fn correct(&mut self, app: &str, pairs: &[(String, String)]) {
+        if let Some(entries) = self.by_app.get_mut(app) {
+            for (_, text) in entries.iter_mut() {
+                *text = crate::direct_replace::apply(text, pairs);
+            }
+        }
+    }
+
     /// The recent dictations in `app`, oldest first, cut to the most recent characters.
     pub fn context(&self, app: &str, now: Instant) -> Option<String> {
         let joined = self
@@ -138,6 +148,13 @@ pub fn remember(app: &str, text: &str) {
         .remember(app, text, Instant::now());
 }
 
+pub fn correct(app: &str, pairs: &[(String, String)]) {
+    shared()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .correct(app, pairs);
+}
+
 pub fn context(app: &str) -> Option<String> {
     shared()
         .lock()
@@ -179,6 +196,20 @@ mod tests {
             Some("第一句\n第二句")
         );
         assert_eq!(recent.context("chat", now), None);
+    }
+
+    #[test]
+    fn a_word_the_user_corrected_reads_corrected_in_what_comes_next() {
+        let mut recent = RecentDictations::default();
+        let now = Instant::now();
+        recent.remember("mail", "Open Gosdi and the Gosdi config", now);
+        recent.remember("chat", "Gosdi", now);
+        recent.correct("mail", &[("Gosdi".to_string(), "Ghostty".to_string())]);
+        assert_eq!(
+            recent.context("mail", now).as_deref(),
+            Some("Open Ghostty and the Ghostty config")
+        );
+        assert_eq!(recent.context("chat", now).as_deref(), Some("Gosdi"));
     }
 
     #[test]

@@ -80,6 +80,16 @@ describe('chatModelsOnly', () => {
       ]),
     ).toEqual(['qwen/qwen3.8-27b', 'llama-3.3-70b-versatile'])
   })
+  it("drops Groq's speech models", () => {
+    expect(
+      chatModelsOnly([
+        'allam-2-7b',
+        'canopylabs/orpheus-arabic-saudi',
+        'canopylabs/orpheus-v1-english',
+        'openai/gpt-oss-120b',
+      ]),
+    ).toEqual(['allam-2-7b', 'openai/gpt-oss-120b'])
+  })
 })
 
 describe('llmServiceName', () => {

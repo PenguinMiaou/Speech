@@ -4,7 +4,6 @@ pub mod audio;
 pub mod commands;
 pub mod credentials;
 pub mod dictionary_io;
-pub mod direct_replace;
 pub mod docx;
 pub mod error;
 pub mod file_transcribe;
@@ -12,7 +11,6 @@ mod flac;
 pub mod hotkey;
 #[cfg(target_os = "linux")]
 mod linux_x11;
-pub mod llm;
 pub mod local_stt;
 pub mod mcp;
 pub mod meeting_offer;
@@ -41,11 +39,12 @@ pub mod stt_finalize;
 pub mod system_audio;
 pub mod tray;
 pub mod update;
-pub mod voice_intent;
 pub mod voice_isolation;
 pub mod voiceprints;
 mod window_state;
 pub mod word_times;
+
+pub use speech_core::{dictation, direct_replace, llm, voice_intent};
 
 pub use hotkey::{default_ask_shortcut, default_shortcut, parse_hotkey};
 pub use tray::{refresh_tray, TrayHandle};
@@ -829,11 +828,17 @@ pub fn run() {
 
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::from_default_env().add_directive(
-                "opentypeless=debug"
-                    .parse()
-                    .expect("static directive is valid"),
-            ),
+            EnvFilter::from_default_env()
+                .add_directive(
+                    "opentypeless=debug"
+                        .parse()
+                        .expect("static directive is valid"),
+                )
+                .add_directive(
+                    "speech_core=debug"
+                        .parse()
+                        .expect("static directive is valid"),
+                ),
         )
         .init();
 
@@ -890,6 +895,7 @@ pub fn run() {
             // Initialize data directory and database
             let data_dir = app.path().app_data_dir()?;
             applog::init(&data_dir);
+            speech_core::log::set_sink(|what| applog::note("polish", what));
             applog::follow(app.handle());
             local_stt::init(&data_dir);
             voice_isolation::init(&data_dir);
@@ -1236,6 +1242,7 @@ pub fn run() {
             commands::dictionary::forget_layout_habit,
             commands::dictionary::add_dictionary_entry,
             commands::dictionary::update_dictionary_entry,
+            commands::dictionary::forget_misheard,
             commands::dictionary::remove_dictionary_entry,
             commands::local_stt::transcribe_file,
             commands::local_stt::transcribe_file_stop,

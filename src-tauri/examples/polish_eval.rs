@@ -72,6 +72,7 @@ fn request(raw_text: String, previous: Option<String>, assistant_name: String) -
         assistant_name,
         long_speech: false,
         layout_habits: Vec::new(),
+        earlier_text: None,
     }
 }
 
@@ -101,8 +102,12 @@ async fn main() {
         std::fs::File::create(format!("{dir}/results/{label}-polished.jsonl")).unwrap();
     let (mut done, mut failed) = (0u32, 0u32);
 
+    // EARLIER=1 gives each row the one before it as what was dictated a moment ago.
+    let with_earlier = std::env::var("EARLIER").is_ok_and(|value| value == "1");
+    let mut earlier: Option<String> = None;
     for line in input.lines() {
         let row: Value = serde_json::from_str(line).unwrap();
+        let before = earlier.replace(row["text"].as_str().unwrap_or_default().to_string());
         std::thread::sleep(std::time::Duration::from_millis(
             setting("POLISH_GAP_MS", "0").parse().unwrap_or(0),
         ));
@@ -132,6 +137,9 @@ async fn main() {
                 req.dictionary = strings("words");
                 req.layout_habits = strings("habits");
                 req.long_speech = req.is_long_dictation();
+                if with_earlier {
+                    req.earlier_text = before.clone();
+                }
                 match llm::polish_keeping_facts(provider.as_ref(), &config, &req, None).await {
                     Ok(response) => {
                         text = response.polished_text;
@@ -140,7 +148,7 @@ async fn main() {
                     }
                     Err(failure) => {
                         // Only the error class is kept, since a provider error can quote the input.
-                        error = json!(format!("{failure:?}").chars().take(40).collect::<String>());
+                        error = json!(format!("{failure:?}").chars().take(400).collect::<String>());
                         if attempt < ATTEMPTS {
                             tokio::time::sleep(RETRY_WAIT).await;
                         }

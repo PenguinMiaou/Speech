@@ -9,6 +9,42 @@ export interface Notes {
 }
 
 export const WHATS_NEW: Record<string, Notes> = {
+  '1.2.18': {
+    zh: [
+      '录音时说到的字和按钮排在同一行，胶囊随着字数变长，不再变高；提示和报错消失时平稳淡出。',
+      '录音时实时显示的字不再重复前面说过的内容。',
+      '润色会参考你刚才在同一个应用里说过的话，术语和上下文接得上；选中文字时不参考。',
+      '从纠错里学到的词会记住每一种听错的写法和次数，最常错的优先用；在设置里可以单独删掉某一种写法。',
+      '润色服务限流时会稍等再试一次；账户余额不足会直接说明，并照原话写入。',
+      'Groq 的默认润色模型换成了仍在提供的型号，模型列表里不再出现语音模型。',
+    ],
+    en: [
+      'While you dictate, the words sit in one row with the buttons and the capsule grows longer, not taller. Notices and errors fade out smoothly.',
+      'The words shown while you dictate no longer repeat what came just before them.',
+      'Polish takes into account what you dictated a moment ago in the same app, so terms and the thread carry over. It does not when text is selected.',
+      'A word learned from corrections keeps each way it was misheard and how often, and the most frequent are used first. Each one can be removed on its own in Settings.',
+      'When the polish service limits requests, the app waits briefly and tries once more. An account out of credit is named as such, and your words are typed as said.',
+      "Groq's default polish model is one it still serves, and the model list leaves out speech models.",
+    ],
+  },
+  '1.2.17': {
+    zh: [
+      '录音时胶囊里实时显示说到的字，像会议那样；说完仍按整段识别。可以在设置里关掉。',
+      'Windows：按住右 Alt 听写后 Alt 不再卡住；默认改回按一下右 Alt；德语、法语等用 AltGr 的键盘默认用 Ctrl 快捷键。',
+      '纠错可以设成“直接替换”：识别出来就替换，润色关闭时也生效。',
+      '锁屏后再录音，胶囊会自己回来；写进终端的文字整段粘贴。',
+      '纪要模板可以边改边预览，增删、移动各部分，常用要求一点即加。',
+      '诊断里可以导出报告，含设置、检查结果和最近日志，不含密钥和你说的话。',
+    ],
+    en: [
+      'Words show in the capsule as you dictate, as in meetings, and the whole dictation is still recognized at the end. It can be switched off in Settings.',
+      'Windows: Alt no longer stays down after Right Alt is held to dictate. Right Alt pressed once is the default again, and keyboards with AltGr, such as German or French, get the Ctrl shortcuts.',
+      'A correction can be a plain replacement, made as soon as the words are recognized, also with polish off.',
+      'The capsule comes back when you record after the screen was locked, and text for a terminal is pasted whole.',
+      'Minutes templates are edited beside a preview: parts added, moved and removed, common asks a press away.',
+      'Diagnostics export a report with the settings, the checks and the newest log, never keys or your words.',
+    ],
+  },
   '1.2.16': {
     zh: [
       '往上翻看实时转写时，不再被拉回最新内容，点“回到最新”再跟上。',

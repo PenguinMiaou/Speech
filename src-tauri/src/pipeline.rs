@@ -11,6 +11,7 @@ use crate::audio::{AudioCaptureHandle, AudioConfig};
 use crate::credentials::{
     resolve_llm_config_secret, resolve_stt_config_secret, SystemCredentialVault,
 };
+use crate::dictation::{polish_user_error as llm_polish_user_error, unpolished_output};
 use crate::llm::{self, LlmConfig, PolishRequest};
 use crate::output;
 use crate::storage;
@@ -220,23 +221,6 @@ fn no_speech_user_error(microphone_switched: bool) -> crate::error::UserError {
     }
 }
 
-fn llm_polish_user_error(error: &crate::error::AppError) -> crate::error::UserError {
-    if matches!(error, crate::error::AppError::LlmQuota(_)) {
-        return error.to_user_error();
-    }
-
-    let code = if matches!(error, crate::error::AppError::Api { status: 429, .. }) {
-        "llm_quota_exceeded"
-    } else {
-        "llm_failed"
-    };
-    crate::error::UserError {
-        code: code.to_string(),
-        details: Some(error.to_string()),
-        retry_count: 0,
-    }
-}
-
 /// Where the time after the end of recording went.
 #[derive(Debug, PartialEq, Eq)]
 struct StopTiming {
@@ -307,6 +291,14 @@ fn learn_corrections(app_handle: tauri::AppHandle, app: String) -> crate::readba
                         tracing::warn!("Could not count a layout habit: {error}");
                     }
                 }
+            }
+            if !app.is_empty() {
+                let pairs: Vec<(String, String)> = observed
+                    .corrections
+                    .iter()
+                    .map(|c| (c.heard.clone(), c.corrected.clone()))
+                    .collect();
+                crate::recent::correct(&app, &pairs);
             }
             let mut learned: Vec<String> = Vec::new();
             for correction in observed.corrections {
@@ -941,23 +933,6 @@ fn plan_addressed(
 
 /// Addressed instructions and long speech may be redone or dropped after the reply arrives, so their
 /// text can't already be in the document by then.
-/// Text sent out without polish follows the same writing conventions as polished text.
-fn unpolished_output(
-    text: &str,
-    kind: crate::voice_intent::VoiceIntentKind,
-    selected_text: Option<&str>,
-    translate_enabled: bool,
-) -> String {
-    let dictation = kind == crate::voice_intent::VoiceIntentKind::DictateInsert
-        && selected_text.is_none()
-        && !translate_enabled;
-    if dictation {
-        llm::text_style::tidy(text)
-    } else {
-        text.to_string()
-    }
-}
-
 fn streams_into_target(allowed: bool, addressed: &AddressedPlan, raw_text: &str) -> bool {
     allowed && !addressed.is_addressed() && !llm::prompt::is_long_speech(raw_text)
 }
@@ -2748,6 +2723,11 @@ impl PipelineHandle {
                 String::new()
             },
             long_speech: false,
+            earlier_text: app_ctx
+                .target_guard
+                .native_identity
+                .as_deref()
+                .and_then(crate::recent::context),
         };
         req.long_speech = req.is_long_dictation();
 
@@ -2794,9 +2774,8 @@ impl PipelineHandle {
         let polish_outcome = match polish_result {
             Ok(mut response) => {
                 let elapsed = llm_start.elapsed();
-                if tidy_output {
-                    response.polished_text = llm::text_style::tidy(&response.polished_text);
-                }
+                response.polished_text =
+                    crate::dictation::tidy_reply(&req, &response.polished_text);
                 if addressed.is_addressed()
                     && response
                         .polished_text
@@ -2811,12 +2790,9 @@ impl PipelineHandle {
                 let already_typed = streaming_report
                     .as_ref()
                     .is_some_and(|report| report.has_inserted_text());
-                if !already_typed && llm::case_guard::applies_to(&req) {
-                    response.polished_text = llm::case_guard::restore_shouted_words(
-                        &req.raw_text,
-                        &response.polished_text,
-                        &req.dictionary,
-                    );
+                if !already_typed {
+                    response.polished_text =
+                        crate::dictation::restore_spoken_case(&req, &response.polished_text);
                 }
                 if let Some(report) = streaming_report.as_ref() {
                     if report.has_inserted_text() {
@@ -4459,7 +4435,7 @@ mod tests {
         let err = llm_polish_user_error(&crate::error::AppError::LlmQuota(
             "quota exceeded".to_string(),
         ));
-        assert_eq!(err.code, "llm_quota_exceeded");
+        assert_eq!(err.code, "llm_out_of_credit");
         assert_eq!(err.details.as_deref(), Some("quota exceeded"));
     }
 

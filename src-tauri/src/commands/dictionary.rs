@@ -84,6 +84,15 @@ pub async fn remove_dictionary_entry(
     state.remove(id).await.map_err(|e| e.to_string())
 }
 
+/// Forgets one way a word was misheard, keeping the word.
+#[tauri::command]
+pub async fn forget_misheard(
+    state: tauri::State<'_, storage::DictionaryStore>,
+    id: i64,
+) -> Result<(), String> {
+    state.forget_misheard(id).await.map_err(|e| e.to_string())
+}
+
 fn validate_correction_inputs(
     pattern: String,
     replacement: String,

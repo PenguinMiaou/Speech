@@ -599,6 +599,11 @@ export async function removeDictionaryEntry(id: number): Promise<void> {
   return invoke('remove_dictionary_entry', { id })
 }
 
+/** Forgets one way a dictionary word was misheard, keeping the word. */
+export async function forgetMisheard(id: number): Promise<void> {
+  return invoke('forget_misheard', { id })
+}
+
 export async function updateDictionaryEntry(
   id: number,
   word: string,

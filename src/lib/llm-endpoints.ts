@@ -56,14 +56,20 @@ function hostMatches(host: string, listed: string): boolean {
   return host === listed || host.endsWith(`.${listed}`)
 }
 
+/** The hosts that mark a service's base URL: its default one, then the others it serves from. */
+export function llmEndpointHosts(provider: LlmProvider): string[] {
+  const endpoint = LLM_ENDPOINTS.find((entry) => entry.provider === provider)
+  const listed = [endpoint ? hostOf(endpoint.baseUrl) : null, ...(EXTRA_HOSTS[provider] ?? [])]
+  return listed.filter((host): host is string => host !== null)
+}
+
 /** The service a base URL belongs to, which picks its key slot and logo. */
 export function llmProviderFromBaseUrl(baseUrl: string): LlmProvider {
   const host = hostOf(baseUrl)
   if (!host) return CUSTOM_LLM_PROVIDER
-  const match = LLM_ENDPOINTS.find((endpoint) => {
-    const listed = [hostOf(endpoint.baseUrl), ...(EXTRA_HOSTS[endpoint.provider] ?? [])]
-    return listed.some((candidate) => candidate !== null && hostMatches(host, candidate))
-  })
+  const match = LLM_ENDPOINTS.find((endpoint) =>
+    llmEndpointHosts(endpoint.provider).some((candidate) => hostMatches(host, candidate)),
+  )
   return match?.provider ?? CUSTOM_LLM_PROVIDER
 }
 
@@ -94,8 +100,8 @@ export function llmLogoForModel(model: string): string | null {
   return MODEL_LOGOS.find(([pattern]) => pattern.test(model))?.[1] ?? null
 }
 
-const NON_CHAT_MODEL =
-  /whisper|guard|embed|transcri|moderation|rerank|dall-e|image|audio|speech|(^|[-_/])tts($|[-_])/i
+export const NON_CHAT_MODEL =
+  /whisper|orpheus|guard|embed|transcri|moderation|rerank|dall-e|image|audio|speech|(^|[-_/])tts($|[-_])/i
 
 /** Model lists also name speech, safety and embedding models that cannot polish text. */
 export function chatModelsOnly(models: string[]): string[] {

@@ -59,6 +59,8 @@ docs/superpowers/
 
 stt-worker/target
 stt-protocol/target
+crates/*/target
+crates/*/Cargo.lock
 src-tauri/binaries/
 tools/eval/data/
 .superpowers/

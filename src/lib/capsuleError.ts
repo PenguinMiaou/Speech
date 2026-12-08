@@ -17,6 +17,7 @@ export type CapsuleErrorKey =
   | 'output_wayland_clipboard_copy_only'
   | 'llm_failed'
   | 'llm_quota_exceeded'
+  | 'llm_out_of_credit'
   | 'accessibility_required'
   | 'stt_not_configured'
   | 'stt_local_model_missing'
@@ -37,6 +38,7 @@ const structuredCapsuleErrorKeys = new Set<CapsuleErrorKey>([
   'output_wayland_clipboard_copy_only',
   'llm_failed',
   'llm_quota_exceeded',
+  'llm_out_of_credit',
   'accessibility_required',
   'stt_not_configured',
   'stt_local_model_missing',

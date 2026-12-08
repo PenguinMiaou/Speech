@@ -2,7 +2,7 @@
 
 use pinyin::ToPinyinMulti;
 
-use crate::app_detector::types::TargetAppGuard;
+use crate::context_types::TargetAppGuard;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Addressed<'a> {

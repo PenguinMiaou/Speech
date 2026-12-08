@@ -147,6 +147,14 @@ export interface DictionaryEntry {
   pronunciation: string | null
   /** How the word was heard before the user corrected it; set on words learned from edits. */
   learned_from?: string | null
+  /** Each way the word was misheard before the user corrected it, most often first. */
+  misheard?: Misheard[]
+}
+
+export interface Misheard {
+  id: number
+  heard: string
+  hits: number
 }
 
 export interface CorrectionRule {

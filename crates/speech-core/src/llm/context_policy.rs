@@ -1,4 +1,4 @@
-use crate::app_detector::types::{
+use crate::context_types::{
     AppStyleOverride, ArtifactKind, ContextFamily, Density, Formality, ListBehavior, MarkupPolicy,
 };
 

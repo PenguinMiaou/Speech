@@ -9,8 +9,11 @@ describe('capsule size', () => {
   it('makes room for the language chip when translating', () => {
     expect(getCapsuleShellSize('recording', true).width).toBe(184)
   })
-  it('makes room for the words said while recording', () => {
-    expect(getCapsuleShellSize('recording', false, true)).toEqual({ width: 340, height: 60 })
+  it('grows longer with the words said while recording, up to a limit', () => {
+    expect(getCapsuleShellSize('recording', false, true, 183)).toEqual({ width: 183, height: 36 })
+    expect(getCapsuleShellSize('recording', false, true, 1000)).toEqual({ width: 340, height: 36 })
+    // Before the words are measured it keeps the size it has without them.
+    expect(getCapsuleShellSize('recording', true, true, 0).width).toBe(184)
     expect(getCapsuleShellSize('transcribing', false, true).height).toBe(36)
   })
 })

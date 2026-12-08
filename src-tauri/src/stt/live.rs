@@ -66,6 +66,78 @@ pub fn joined(before: &str, after: &str) -> String {
     }
 }
 
+/// What recognizing a dictation while it is recorded has settled: the text and how many
+/// samples it covers. The end of the dictation recognizes only the samples after these.
+#[derive(Debug, Default, Clone)]
+pub struct Settled {
+    pub text: String,
+    pub up_to: usize,
+}
+
+/// Settles a whole recording as it would be settled while recorded, for measuring that
+/// against recognizing it whole.
+pub fn settle_offline<E>(
+    samples: &[i16],
+    mut recognize: impl FnMut(&[i16], Option<String>) -> Result<String, E>,
+) -> Result<Settled, E> {
+    let step = 16_000 * LOOK_EVERY.as_millis() as usize / 1_000;
+    let mut settled = Settled::default();
+    let mut fed = 0;
+    while fed < samples.len() {
+        fed = (fed + step).min(samples.len());
+        if let Some(cut) = cut_point(&samples[settled.up_to..fed], false) {
+            let piece = &samples[settled.up_to..settled.up_to + cut];
+            let text = recognize(piece, context(&settled.text))?;
+            settled.text = joined(&settled.text, &without_echo(&settled.text, &text));
+            settled.up_to += cut;
+        }
+    }
+    Ok(settled)
+}
+
+/// `tail` without what it repeats of the end of `before`: told what came before, the
+/// recognizer sometimes says it again.
+pub fn without_echo(before: &str, tail: &str) -> String {
+    /// Fewer letters in common than this are taken as chance.
+    const SHORTEST_REPEAT: usize = 4;
+    /// A tail this long found anywhere near the end of `before` is a repeat of it.
+    const WHOLE_REPEAT: usize = 12;
+    let letters = |text: &str| -> Vec<(usize, char)> {
+        text.char_indices()
+            .filter(|(_, c)| c.is_alphanumeric())
+            .flat_map(|(at, c)| c.to_lowercase().map(move |lower| (at, lower)))
+            .collect()
+    };
+    let said: Vec<char> = letters(before).into_iter().map(|(_, c)| c).collect();
+    let said = &said[said.len().saturating_sub(400)..];
+    let heard = letters(tail);
+    let heard_chars: Vec<char> = heard.iter().map(|(_, c)| *c).collect();
+    if heard_chars.len() >= WHOLE_REPEAT
+        && said
+            .windows(heard_chars.len())
+            .any(|window| window == heard_chars.as_slice())
+    {
+        return String::new();
+    }
+    let longest = (SHORTEST_REPEAT..=heard_chars.len().min(said.len()))
+        .rev()
+        .find(|&k| said.ends_with(&heard_chars[..k]));
+    let Some(k) = longest else {
+        return tail.to_string();
+    };
+    let rest = match heard.get(k) {
+        Some((at, _)) => &tail[*at..],
+        None => "",
+    };
+    rest.trim_start_matches(|c: char| !c.is_alphanumeric())
+        .to_string()
+}
+
+/// What the recognizer is told came before the samples left at the end.
+pub fn tail_prompt(settled: &str) -> Option<String> {
+    context(settled)
+}
+
 impl Live {
     /// Starts guessing; each text to show goes to `show`.
     pub fn start(
@@ -148,7 +220,7 @@ fn run(
         let text = if let Some(cut) = cut_point(&unsettled, false) {
             match recognize(&unsettled[..cut], &settled) {
                 Ok(text) => {
-                    settled = joined(&settled, &text);
+                    settled = joined(&settled, &without_echo(&settled, &text));
                     settled_up_to += cut;
                     guessing.settled();
                     Ok(settled.clone())
@@ -159,7 +231,7 @@ fn run(
             let started = std::time::Instant::now();
             let guess = recognize(&unsettled, &settled);
             guessing.took(unsettled.len(), started.elapsed());
-            guess.map(|guess| joined(&settled, &guess))
+            guess.map(|guess| joined(&settled, &without_echo(&settled, &guess)))
         } else {
             continue;
         };
@@ -227,6 +299,58 @@ mod tests {
             println!("{at:>6} ms  {text}");
         }
         assert!(!seen.is_empty());
+    }
+
+    #[test]
+    fn a_pause_is_settled_while_recording_and_the_rest_is_left_for_the_end() {
+        let speech = |seconds: f64| -> Vec<i16> {
+            (0..(seconds * 16_000.0) as usize)
+                .map(|i| if i % 2 == 0 { 8_000 } else { -8_000 })
+                .collect()
+        };
+        let mut samples = speech(7.0);
+        samples.extend(vec![0i16; 9_600]);
+        samples.extend(speech(3.0));
+        let mut asked: Vec<(usize, Option<String>)> = Vec::new();
+        let settled = settle_offline(&samples, |piece, prompt| {
+            asked.push((piece.len(), prompt));
+            Ok::<_, ()>("first part".to_string())
+        })
+        .unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].1, None);
+        assert!(settled.up_to > 7 * 16_000 && settled.up_to < 7 * 16_000 + 9_600);
+        assert_eq!(settled.text, "first part");
+        assert_eq!(tail_prompt(&settled.text).as_deref(), Some("first part"));
+    }
+
+    #[test]
+    fn what_the_recognizer_repeats_of_the_words_before_it_is_left_out() {
+        let before =
+            "We can help them by bringing in partners, so that they reach the goals sooner.";
+        // The whole tail is a repeat of what came before it.
+        assert_eq!(
+            without_echo(
+                before,
+                "help them by bringing in partners, so that they reach the goals sooner."
+            ),
+            ""
+        );
+        // A repeat at its start, then new words.
+        assert_eq!(
+            without_echo(
+                before,
+                "So that they reach the goals sooner. And then we report."
+            ),
+            "And then we report."
+        );
+        assert_eq!(
+            without_echo("今天先把测试做完", "测试做完，然后发版"),
+            "然后发版"
+        );
+        // Words that only happen to begin the same way stay.
+        assert_eq!(without_echo(before, "So we start."), "So we start.");
+        assert_eq!(without_echo("", "hello"), "hello");
     }
 
     #[test]

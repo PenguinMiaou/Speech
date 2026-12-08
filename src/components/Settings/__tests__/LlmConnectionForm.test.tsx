@@ -207,19 +207,19 @@ describe('LlmConnectionForm', () => {
 
   it('test fills an empty model with the service default when it is listed', async () => {
     mockStore.config = { ...baseConfig, llm_model: '' }
-    vi.mocked(fetchLlmModels).mockResolvedValue(['allam-2-7b', 'llama-3.3-70b-versatile'])
+    vi.mocked(fetchLlmModels).mockResolvedValue(['allam-2-7b', 'qwen/qwen3.8-27b'])
     render(<LlmConnectionForm />)
     await screen.findByDisplayValue('stored-key')
 
     fireEvent.click(screen.getByRole('button', { name: 'settings.test' }))
 
     await waitFor(() => expect(mockStore.setLlmTestStatus).toHaveBeenCalledWith('success'))
-    expect(mockStore.updateConfig).toHaveBeenCalledWith({ llm_model: 'llama-3.3-70b-versatile' })
+    expect(mockStore.updateConfig).toHaveBeenCalledWith({ llm_model: 'qwen/qwen3.8-27b' })
     expect(benchLlmConnection).toHaveBeenCalledWith(
       'stored-key',
       'groq',
       'https://api.groq.com/openai/v1',
-      'llama-3.3-70b-versatile',
+      'qwen/qwen3.8-27b',
       'chat_completions',
     )
   })

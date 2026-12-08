@@ -5,6 +5,8 @@ pub mod language_guard;
 pub mod openai;
 pub mod prompt;
 pub mod protocol;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod text_style;
 pub mod usage;
 pub mod writing_rules;
@@ -12,7 +14,7 @@ pub mod writing_rules;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::app_detector::types::ContextProfileSummary;
+use crate::context_types::ContextProfileSummary;
 use crate::error::AppError;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +67,10 @@ pub struct PolishRequest {
     /// Layout instructions learned for the application being dictated into.
     #[serde(default)]
     pub layout_habits: Vec<String>,
+    /// What was dictated a moment ago in the same application, so that a term or a thread
+    /// carries over. Kept in memory only, never the text read from the field.
+    #[serde(default)]
+    pub earlier_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -129,6 +135,16 @@ pub fn apply_provider_auth_header(
     }
 }
 
+/// A client that never follows a redirect: a 3xx answer is the response, so the request body
+/// (the dictation) goes only to the configured service and never to another host or over http.
+/// The iOS keyboard polishes through it (ATS does not cover this transport).
+pub fn client_without_redirects() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("the HTTP client builds (as Client::new would)")
+}
+
 pub fn create_provider(
     _provider_name: &str,
     client: Option<reqwest::Client>,
@@ -157,10 +173,7 @@ pub async fn polish_keeping_facts(
     if translation_missed(req, &reply.polished_text) {
         // The cleaned text came back untranslated: it is translated once more on its own.
         tracing::warn!("The translation came back in the speaker's language, asking again");
-        crate::applog::note(
-            "polish",
-            "a translation came back untranslated; asked again",
-        );
+        crate::log::note("a translation came back untranslated; asked again");
         let mut again = req.clone();
         again.raw_text = reply.polished_text.clone();
         again.long_speech = false;
@@ -230,7 +243,9 @@ pub async fn polish_with_fallback(
         Err(error) => error,
     };
     let fallback_model = fallback_model.trim();
-    if fallback_model.is_empty()
+    // No credit on the account is no better on another of its models.
+    if matches!(error, AppError::LlmQuota(_))
+        || fallback_model.is_empty()
         || fallback_model == config.model.trim()
         || text_started.load(std::sync::atomic::Ordering::SeqCst)
     {
@@ -278,7 +293,7 @@ mod provider_capability_tests {
 #[cfg(test)]
 mod context_prompt_contract_tests {
     use super::prompt::{build_context_system_prompt, ContextPromptOptions};
-    use crate::app_detector::types::{ContextFamily, ContextProfileSummary};
+    use crate::context_types::{ContextFamily, ContextProfileSummary};
 
     fn context(family: ContextFamily, override_id: Option<&str>) -> ContextProfileSummary {
         ContextProfileSummary {
@@ -287,7 +302,7 @@ mod context_prompt_contract_tests {
             app_label: "Safe label".to_string(),
             icon_key: "general".to_string(),
             override_id: override_id.map(str::to_string),
-            browser_access_status: crate::app_detector::types::BrowserAccessStatus::NotApplicable,
+            browser_access_status: crate::context_types::BrowserAccessStatus::NotApplicable,
             browser_target: None,
         }
     }
@@ -439,55 +454,10 @@ mod context_prompt_contract_tests {
 
 #[cfg(test)]
 mod tests {
+    use super::testing::scripted;
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-
-    struct ScriptedProvider {
-        replies: std::sync::Mutex<Vec<&'static str>>,
-        organized_flags: std::sync::Mutex<Vec<bool>>,
-        models: std::sync::Mutex<Vec<String>>,
-    }
-
-    #[async_trait]
-    impl LlmProvider for ScriptedProvider {
-        async fn polish(
-            &self,
-            config: &LlmConfig,
-            req: &PolishRequest,
-            on_chunk: Option<&ChunkCallback>,
-        ) -> Result<PolishResponse, AppError> {
-            self.organized_flags.lock().unwrap().push(req.long_speech);
-            self.models.lock().unwrap().push(config.model.clone());
-            let reply = self.replies.lock().unwrap().remove(0);
-            if reply == "PARTIAL-THEN-FAIL" {
-                if let Some(on_chunk) = on_chunk {
-                    on_chunk("partial");
-                }
-            }
-            if reply.ends_with("FAIL") {
-                return Err(AppError::Api {
-                    status: 429,
-                    body: "limit".to_string(),
-                });
-            }
-            Ok(PolishResponse {
-                polished_text: reply.to_string(),
-            })
-        }
-
-        fn name(&self) -> &str {
-            "scripted"
-        }
-    }
-
-    fn scripted(replies: Vec<&'static str>) -> ScriptedProvider {
-        ScriptedProvider {
-            replies: std::sync::Mutex::new(replies),
-            organized_flags: std::sync::Mutex::new(Vec::new()),
-            models: std::sync::Mutex::new(Vec::new()),
-        }
-    }
 
     fn main_model() -> LlmConfig {
         LlmConfig {
@@ -537,6 +507,17 @@ mod tests {
         )
         .await;
         assert!(reply.is_err());
+        assert_eq!(*provider.models.lock().unwrap(), vec!["main"]);
+    }
+
+    #[tokio::test]
+    async fn an_account_out_of_credit_is_not_tried_on_the_fallback_model() {
+        let provider = scripted(vec!["CREDIT-FAIL", "polished"]);
+        let started = AtomicBool::new(false);
+        let request = test_dictation_request("spoken");
+        let reply =
+            polish_with_fallback(&provider, &main_model(), "spare", &request, None, &started).await;
+        assert!(matches!(reply, Err(AppError::LlmQuota(_))));
         assert_eq!(*provider.models.lock().unwrap(), vec!["main"]);
     }
 
@@ -621,7 +602,7 @@ mod tests {
 
 #[cfg(test)]
 pub(crate) fn test_dictation_request(raw_text: &str) -> PolishRequest {
-    use crate::app_detector::types::{BrowserAccessStatus, ContextFamily};
+    use crate::context_types::{BrowserAccessStatus, ContextFamily};
     use crate::voice_intent::{VoiceIntentKind, VoiceOutputPlacement};
 
     PolishRequest {
@@ -657,5 +638,6 @@ pub(crate) fn test_dictation_request(raw_text: &str) -> PolishRequest {
         assistant_name: String::new(),
         long_speech: false,
         layout_habits: Vec::new(),
+        earlier_text: None,
     }
 }

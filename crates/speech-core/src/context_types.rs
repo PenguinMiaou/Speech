@@ -51,7 +51,7 @@ impl ContextProfile {
     }
 
     /// For an app that is not in the list but whose kind could be told.
-    pub(crate) fn inferred(family: ContextFamily, label: Option<&str>) -> Self {
+    pub fn inferred(family: ContextFamily, label: Option<&str>) -> Self {
         Self {
             id: "general.inferred".to_string(),
             family,
@@ -112,17 +112,17 @@ pub struct ContextProfileSummary {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ContextSignals {
-    pub(crate) process_id: Option<u32>,
-    pub(crate) native_identity: Option<String>,
-    pub(crate) process_alias: Option<String>,
-    pub(crate) window_title: Option<String>,
+pub struct ContextSignals {
+    pub process_id: Option<u32>,
+    pub native_identity: Option<String>,
+    pub process_alias: Option<String>,
+    pub window_title: Option<String>,
     /// The category the app declares to the system, where the platform has one.
-    pub(crate) app_category: Option<String>,
-    pub(crate) browser_host: Option<String>,
-    pub(crate) is_supported_browser: bool,
-    pub(crate) browser_access_status: BrowserAccessStatus,
-    pub(crate) browser_target: Option<BrowserTarget>,
+    pub app_category: Option<String>,
+    pub browser_host: Option<String>,
+    pub is_supported_browser: bool,
+    pub browser_access_status: BrowserAccessStatus,
+    pub browser_target: Option<BrowserTarget>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -207,7 +207,7 @@ pub enum BrowserAccessStatus {
 
 impl BrowserAccessStatus {
     #[cfg(any(target_os = "windows", target_os = "linux", test))]
-    pub(crate) fn for_unavailable_url_adapter(is_supported_browser: bool) -> Self {
+    pub fn for_unavailable_url_adapter(is_supported_browser: bool) -> Self {
         if is_supported_browser {
             Self::Unknown
         } else {
